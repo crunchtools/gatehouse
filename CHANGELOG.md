@@ -16,6 +16,10 @@ All notable changes to this project are documented here, following
   scheduled job a model key, and the eval gates nothing, so it is now run by
   hand before a prompt, model or consensus change ships (README, "Measuring it").
 
+### Fixed
+
+- `.sdlc/bin/sdlc` is sdlc's current bootstrap again: cosign comes from Red Hat's hardened image on registry.access.redhat.com, never ghcr.io (a2130).
+
 ## [0.34.0] - 2026-11-25
 
 ### Fixed
