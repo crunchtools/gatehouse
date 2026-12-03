@@ -5,6 +5,10 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+### Changed
+
+- ci.yml's `gate` job gains `id-token: write`, so sdlc's scott-rules check can ask the Ashigaru Desk whether Scott approved a fenced rule change (a2271).
+
 ### Removed
 - **The reusable `review.yml`, `triage.yml`, `retriage.yml`, `gourmand.yml` and
   `major-tag.yml` workflows, and the examples that called them** (#185). The
