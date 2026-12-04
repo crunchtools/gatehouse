@@ -22,6 +22,7 @@ All notable changes to this project are documented here, following
 
 ### Fixed
 
+- The image builds again: git is installed on Hummingbird's non-FIPS builder, signature checks still on, and copied into the FIPS image, working around the FIPS builder's failure to verify ML-DSA-87+Ed448 package signatures (a2314).
 - `.sdlc/bin/sdlc` is sdlc's current bootstrap again: cosign comes from Red Hat's hardened image on registry.access.redhat.com, never ghcr.io (a2130).
 
 ## [0.34.0] - 2026-11-25

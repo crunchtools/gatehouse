@@ -23,10 +23,32 @@ COPY pyproject.toml uv.lock ./
 RUN uv export --frozen --no-dev --no-emit-project \
       --format requirements-txt -o /requirements.txt
 
+# Hummingbird FIPS builder bug: rpm can't verify ML-DSA-87+Ed448 package signatures
+# under the FIPS policy, so dnf runs on the non-FIPS builder (gpgcheck still on) and
+# only the files of the packages it adds are copied into the FIPS image. The grep keeps
+# the non-FIPS crypto-policy and OpenSSL config out, so the FIPS image keeps its own.
+# Revert when fixed.
+FROM quay.io/hummingbird/python:3.14-builder AS pkgs
+USER 0
+RUN rpm -qa | sort > /tmp/before && \
+    dnf install -y git-core && dnf clean all && \
+    rpm -qa | sort | comm -13 /tmp/before - | \
+    grep -Ev '^(crypto-policies|openssl-config|openssl-fips)' > /tmp/added && \
+    mkdir /staging && \
+    xargs -r rpm -ql < /tmp/added | sort -u | while read -r f; do \
+        if [ -d "$f" ] && [ ! -L "$f" ]; then \
+            mkdir -p "/staging$f" && chmod --reference="$f" "/staging$f"; \
+        elif [ -e "$f" ] || [ -L "$f" ]; then \
+            cp -a --parents "$f" /staging/; \
+        fi; \
+    done
+
 FROM quay.io/hummingbird/python:3.14-fips-builder
 USER 0
 
-RUN dnf install -y git-core && dnf clean all
+COPY --from=pkgs /staging/ /
+# Fails the build if a staged file or shared library is missing.
+RUN git --version
 
 WORKDIR /app
 RUN python3 -m venv /app/venv
