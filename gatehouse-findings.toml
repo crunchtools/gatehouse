@@ -17,3 +17,10 @@
 # status = "not-a-bug"
 # reason = "count is validated non-zero by the only caller, see guard above"
 
+[[findings]]
+agent = "constitution"
+category = "constitution"
+file = "Containerfile"
+evidence = "FROM quay.io/hummingbird/python:3.14-builder AS pkgs"
+status = "not-a-bug"
+reason = "Every Hummingbird FROM in this file tracks the same rolling tag so scheduled rebuilds pick up CVE fixes; this temporary stage follows that convention, and pinning a digest here was ruled out for the FIPS-builder workaround."

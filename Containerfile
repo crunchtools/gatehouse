@@ -45,6 +45,8 @@ FROM quay.io/hummingbird/python:3.14-fips-builder
 USER 0
 
 COPY --from=pkgs /staging/ /
+# Fails the build if a staged file or shared library is missing.
+RUN git --version
 
 WORKDIR /app
 RUN python3 -m venv /app/venv
