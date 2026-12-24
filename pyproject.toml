@@ -122,6 +122,8 @@ publish = "pypi"
 repo-kinds = ["cli-tool"]
 # The release image is built by the `image` job, which plans the container build.
 stacks = ["container"]
+# The release commit moves the version in each of these, beside pyproject.toml.
+version-files = ["Containerfile", "src/gatehouse/__init__.py"]
 
 [tool.sdlc.image]
 # Written by crunchtools/sdlc's scripts/convert_repo.py: moved from the workflows.
