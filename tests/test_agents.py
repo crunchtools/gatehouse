@@ -138,6 +138,25 @@ def test_constitution_agent_reviews_amendments_as_amendments() -> None:
     assert "still judged by the constitution in force" in CONSTITUTION.system_prompt
 
 
+def test_constitution_agent_allows_exception_for_already_locked_package() -> None:
+    """A pip-audit exception for a package already locked on main was flagged critical under S3."""
+    from gatehouse.agents import CONSTITUTION
+
+    prompt = CONSTITUTION.system_prompt
+    assert "pip-audit" in prompt
+    assert "already locked on the base branch" in prompt
+    assert "Do NOT flag such an exception" in prompt
+    # Both sides: bringing the package in, or an exception with no expiry, is still judged.
+    assert "adds that package to a lockfile or changes its locked version" in prompt
+    assert "no reason or no expiry" in prompt
+
+
+def test_audit_exception_rule_is_constitution_only() -> None:
+    for agent in ALL_AGENTS:
+        if agent.slug != "constitution":
+            assert "AUDIT EXCEPTIONS" not in agent.system_prompt
+
+
 def test_agent_prompts_contain_anti_noise() -> None:
     for agent in ALL_AGENTS:
         assert "Do NOT flag" in agent.system_prompt

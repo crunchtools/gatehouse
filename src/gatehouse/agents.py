@@ -63,6 +63,19 @@ amended text only for rules that contradict each other or the code. Any \
 other file in the same diff is still judged by the constitution in force. \
 You do not know today's date: never flag a date as stale or unchanged."""
 
+AUDIT_EXCEPTIONS = """\
+AUDIT EXCEPTIONS: A rule that a vulnerable dependency fails the change \
+that brings it in applies to the change that adds the package to a \
+lockfile or moves it to a vulnerable version. An exception added or \
+renewed for a vulnerability scanner (a pip-audit ignore with an id, a \
+reason and an expiry, or the like) for a package whose locked version the \
+diff does not add or change is not that change: the package was already \
+locked on the base branch, and the exception records a known vulnerability \
+with an expiry instead of hiding it. Do NOT flag such an exception as a \
+violation, at any severity. If the same diff adds that package to a \
+lockfile or changes its locked version, or the exception has no reason or \
+no expiry, it is still judged as before."""
+
 WORKFLOW_SECURITY = """\
 In .github/workflows/*.yml files, additionally check for:
 - Secret exfiltration: steps that send ${{ secrets.* }} to external URLs \
@@ -227,7 +240,7 @@ CONSTITUTION = Agent(
         "- high: missing a mandated requirement\n"
         "- medium: borderline or ambiguous violation worth flagging\n"
         "- low: tangential concern related to constitution spirit\n\n"
-        f"{AMENDMENTS}\n\n{ANTI_NOISE}\n\n{FINDING_SCHEMA}"
+        f"{AMENDMENTS}\n\n{AUDIT_EXCEPTIONS}\n\n{ANTI_NOISE}\n\n{FINDING_SCHEMA}"
     ),
 )
 
