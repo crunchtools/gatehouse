@@ -5,11 +5,16 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.34.1] - 2026-12-24
+
 ### Changed
 
 - ci.yml's `gate` job gains `id-token: write`, so sdlc's scott-rules check can ask the Ashigaru Desk whether Scott approved a fenced rule change (a2271).
+- CI now pins the 0.35.2 sdlc-bootstrap image, which carries the Hummingbird mirror-lag fix.
+- CI matches the sdlc template again: the image build sees the check result, a promote_tag dispatch republishes an existing release, and check can look up the PR a push merged.
 
 ### Removed
+
 - **The reusable `review.yml`, `triage.yml`, `retriage.yml`, `gourmand.yml` and
   `major-tag.yml` workflows, and the examples that called them** (#185). The
   fleet `ci.yml` from sdlc runs the review (`ai`) and triage (`gate`) in their
@@ -24,6 +29,8 @@ All notable changes to this project are documented here, following
 
 - The image builds again: git is installed on Hummingbird's non-FIPS builder, signature checks still on, and copied into the FIPS image, working around the FIPS builder's failure to verify ML-DSA-87+Ed448 package signatures (a2314).
 - `.sdlc/bin/sdlc` is sdlc's current bootstrap again: cosign comes from Red Hat's hardened image on registry.access.redhat.com, never ghcr.io (a2130).
+- The constitution review no longer raises a pull request that adds or renews a pip-audit exception for a package already locked on main; a change that brings the vulnerable package in is still flagged.
+- A release now moves the version in the container image label and the package itself, so the two can no longer fall behind the published version.
 
 ## [0.34.0] - 2026-11-25
 
