@@ -62,7 +62,7 @@ COPY src/ ./src/
 RUN pip install --no-cache-dir --no-deps .
 
 LABEL name="gatehouse" \
-      version="0.34.0" \
+      version="0.34.1" \
       summary="Local AI code review CLI using concurrent LLM agents" \
       description="5-agent concurrent code review with anti-noise prompting" \
       maintainer="crunchtools.com" \
