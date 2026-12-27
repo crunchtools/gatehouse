@@ -320,3 +320,31 @@ async def test_agents_call_vertex_when_it_is_selected(on_vertex: MagicMock) -> N
     assert run.findings == []
     on_vertex_call.assert_awaited_once()
     openrouter.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_dropped_connection_is_retried(on_vertex: MagicMock) -> None:
+    del on_vertex
+    client = AsyncMock(spec=httpx.AsyncClient)
+    client.post = AsyncMock(side_effect=[httpx.ReadTimeout("slow"), _reply()])
+    with patch("asyncio.sleep", new_callable=AsyncMock):
+        reply = await vertex.call_model(client, "s", "u", "claude-sonnet-5-5")
+    assert reply.text == "[]"
+    assert client.post.call_count == 2
+
+
+def test_usage_counts_cached_input_and_ignores_what_is_not_a_count() -> None:
+    usage = vertex._usage(
+        "claude-haiku-5-5",
+        {
+            "input_tokens": 100,
+            "cache_creation_input_tokens": 20,
+            "cache_read_input_tokens": 3,
+            "output_tokens": True,
+        },
+    )
+    assert usage["prompt_tokens"] == 123
+    assert usage["completion_tokens"] == 0
+    assert usage["cost"] == pytest.approx(123 * 0.10 / 1e6)
+    assert vertex._usage("claude-opus-5-5", {"input_tokens": 5})["cost"] == 0
+    assert vertex._usage("claude-sonnet-5-5", None) == {}
