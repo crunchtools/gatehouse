@@ -58,6 +58,10 @@ RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504, 529})
 # List price per PRICE_UNIT tokens (input, output), for the usage report only.
 # A model not listed reports a cost of 0.
 PRICE_UNIT = 1_000_000
+# Cached input is billed as a multiple of the input price: writing the
+# five-minute cache costs more, reading it far less.
+CACHE_WRITE_RATE = 1.25
+CACHE_READ_RATE = 0.1
 PRICES: dict[str, tuple[float, float]] = {
     "claude-sonnet-5-5": (2.00, 10.00),
     "claude-haiku-5-5": (0.10, 0.50),
@@ -237,17 +241,18 @@ def _usage(model: str, usage: Any) -> dict[str, Any]:
         value = usage.get(key)
         return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
-    prompt = (
-        count("input_tokens")
-        + count("cache_creation_input_tokens")
-        + count("cache_read_input_tokens")
+    fresh, written, read = (
+        count("input_tokens"),
+        count("cache_creation_input_tokens"),
+        count("cache_read_input_tokens"),
     )
     completion = count("output_tokens")
     price_in, price_out = PRICES.get(model, (0.0, 0.0))
+    billed_in = fresh + written * CACHE_WRITE_RATE + read * CACHE_READ_RATE
     return {
-        "prompt_tokens": prompt,
+        "prompt_tokens": fresh + written + read,
         "completion_tokens": completion,
-        "cost": (prompt * price_in + completion * price_out) / PRICE_UNIT,
+        "cost": (billed_in * price_in + completion * price_out) / PRICE_UNIT,
     }
 
 

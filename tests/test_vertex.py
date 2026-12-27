@@ -345,6 +345,33 @@ def test_usage_counts_cached_input_and_ignores_what_is_not_a_count() -> None:
     )
     assert usage["prompt_tokens"] == 123
     assert usage["completion_tokens"] == 0
-    assert usage["cost"] == pytest.approx(123 * 0.10 / 1e6)
+    assert usage["cost"] == pytest.approx((100 + 20 * 1.25 + 3 * 0.1) * 0.10 / 1e6)
     assert vertex._usage("claude-opus-5-5", {"input_tokens": 5})["cost"] == 0
     assert vertex._usage("claude-sonnet-5-5", None) == {}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        None,
+        [],
+        {"type": "error", "error": {"type": "overloaded_error"}},
+        {"type": "message"},
+        {"type": "message", "content": "[]"},
+        {"type": "message", "content": [{"type": "thinking", "thinking": "x"}]},
+        {"type": "message", "content": [{"type": "text", "text": 5}, "text"]},
+    ],
+)
+def test_a_body_with_no_text_block_is_no_review(body: object) -> None:
+    assert vertex._reply_text(body) is None
+
+
+def test_text_blocks_are_joined_around_thinking() -> None:
+    body = {
+        "content": [
+            {"type": "text", "text": "[{"},
+            {"type": "thinking", "thinking": "hidden"},
+            {"type": "text", "text": '"a": 1}]'},
+        ]
+    }
+    assert vertex._reply_text(body) == '[{"a": 1}]'
