@@ -9,6 +9,7 @@ import re
 import sys
 from pathlib import Path
 
+from gatehouse import vertex
 from gatehouse.llm import DEFAULT_MODEL, llm_url
 from gatehouse.review import REQUIRED_LOW_AGENTS, run_review
 
@@ -54,6 +55,33 @@ def load_api_key() -> str:
     return os.environ.get("OPENROUTER_API_KEY", "")
 
 
+def openrouter_key() -> str:
+    """The OpenRouter key, after checking GATEHOUSE_LLM_BASE_URL.
+
+    Raises ValueError, saying what to set, when there is no key to use.
+    """
+    try:
+        api_key = load_api_key()
+    except OSError as exc:
+        # A key file that vanished or is unreadable is a gate that could not
+        # run, not a crash: exit 2 like a missing key.
+        raise ValueError(
+            f"cannot read OPENROUTER_API_KEY_FILE ({exc.strerror}): {exc.filename}"
+        ) from None
+    if not api_key:
+        lines = [
+            "OPENROUTER_API_KEY not set",
+            f"  Set it (or OPENROUTER_API_KEY_FILE) in the environment or in {ENV_FILE}",
+        ]
+        if os.environ.get("GEMINI_API_KEY"):
+            lines.append(
+                "  GEMINI_API_KEY is no longer used: gatehouse calls OpenRouter since 0.9.0"
+            )
+        raise ValueError("\n".join(lines))
+    llm_url()
+    return api_key
+
+
 def main() -> None:
     """Main entry point."""
     load_env_file(ENV_FILE)
@@ -85,8 +113,9 @@ def main() -> None:
     )
     parser.add_argument(
         "--model",
-        default=DEFAULT_MODEL,
-        help=f"OpenRouter model slug (default: {DEFAULT_MODEL})",
+        default=None,
+        help=f"OpenRouter model slug (default: {DEFAULT_MODEL}), or with "
+        f"GATEHOUSE_PROVIDER=vertex a Vertex Claude model (default: {vertex.DEFAULT_MODEL})",
     )
     parser.add_argument(
         "--constitution",
@@ -161,34 +190,16 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    # Vertex is checked as far as a first token before any agent runs: a
+    # review that cannot authenticate is a gate that could not run.
     try:
-        api_key = load_api_key()
-    except OSError as exc:
-        # A key file that vanished or is unreadable is a gate that could not
-        # run, not a crash: exit 2 like a missing key.
-        print(
-            f"Error: cannot read OPENROUTER_API_KEY_FILE ({exc.strerror}): {exc.filename}",
-            file=sys.stderr,
-        )
-        sys.exit(2)
-    if not api_key:
-        print(
-            "Error: OPENROUTER_API_KEY not set",
-            file=sys.stderr,
-        )
-        print(
-            f"  Set it (or OPENROUTER_API_KEY_FILE) in the environment or in {ENV_FILE}",
-            file=sys.stderr,
-        )
-        if os.environ.get("GEMINI_API_KEY"):
-            print(
-                "  GEMINI_API_KEY is no longer used: gatehouse calls OpenRouter since 0.9.0",
-                file=sys.stderr,
-            )
-        sys.exit(2)
-
-    try:
-        llm_url()
+        vertex.check_provider()
+        if vertex.enabled():
+            api_key, model = "", args.model or vertex.DEFAULT_MODEL
+            vertex.target().url(model)
+            vertex.token().fresh()
+        else:
+            api_key, model = openrouter_key(), args.model or DEFAULT_MODEL
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(2)
@@ -205,7 +216,7 @@ def main() -> None:
             staged=args.staged,
             stdin_diff=stdin_diff,
             agent_slugs=agent_slugs,
-            model=args.model,
+            model=model,
             advisory=args.advisory,
             verbose=args.verbose,
             api_key=api_key,

@@ -188,6 +188,13 @@ def _models_for(model: str) -> list[str]:
     return [model, *(m for m in FALLBACK_MODELS if m != model)]
 
 
+def review_text(content: Any) -> str | None:
+    """A reply's text with any Markdown code fence removed, or None if it has none."""
+    if not isinstance(content, str) or not content.strip():
+        return None
+    return _FENCE.sub("", content.strip())
+
+
 def _message_text(body: Any) -> str | None:
     """Return the first choice's content, fences stripped, or None if there is none.
 
@@ -201,10 +208,7 @@ def _message_text(body: Any) -> str | None:
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
         return None
     message = choices[0].get("message")
-    content = message.get("content") if isinstance(message, dict) else None
-    if not isinstance(content, str) or not content.strip():
-        return None
-    return _FENCE.sub("", content.strip())
+    return review_text(message.get("content") if isinstance(message, dict) else None)
 
 
 async def call_model(

@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 import httpx
 
+from gatehouse import vertex
 from gatehouse.agents import (
     CONSTITUTION,
     FINDING_FIELDS,
@@ -1056,7 +1057,12 @@ async def run_agent(
     async with semaphore:
         for attempt in range(PARSE_ATTEMPTS):
             try:
-                reply = await call_model(client, agent.system_prompt, user_prompt, model, api_key)
+                if vertex.enabled():
+                    reply = await vertex.call_model(client, agent.system_prompt, user_prompt, model)
+                else:
+                    reply = await call_model(
+                        client, agent.system_prompt, user_prompt, model, api_key
+                    )
                 replies.append(reply)
                 print(_usage_line(agent.slug, reply), file=sys.stderr)
                 if verbose:

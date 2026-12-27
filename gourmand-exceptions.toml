@@ -106,3 +106,9 @@ check = "CH001-absolute_paths"
 path = "pyproject.toml"
 justification = "UV_PROJECT_ENVIRONMENT names a path inside the sdlc command check container, on the tmpfs sdlc mounts as its only writable place; no host path"
 classification = "by_design"
+
+[[exceptions]]
+check = "CH003-generic_names"
+path = "src/gatehouse/vertex.py"
+justification = "`data` is the property name google.auth.transport.Response requires of a response; google-auth reads the token reply through it, so it cannot be renamed."
+classification = "by_design"
