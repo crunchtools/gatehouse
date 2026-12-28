@@ -5,6 +5,12 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-28
+
+### Added
+
+- Gatehouse can review with Claude on Google Vertex AI: set GATEHOUSE_PROVIDER=vertex with ANTHROPIC_VERTEX_PROJECT_ID and Google credentials, and it uses short-lived, refreshed access tokens instead of an OpenRouter key. The default Vertex model is Claude Sonnet 5.5; --model still picks another, such as claude-haiku-5-5.
+
 ## [0.34.1] - 2026-12-24
 
 ### Changed
