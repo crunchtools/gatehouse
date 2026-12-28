@@ -275,7 +275,7 @@ wheels = [
 
 [[package]]
 name = "gatehouse-crunchtools"
-version = "0.35.1"
+version = "0.36.0"
 source = { editable = "." }
 dependencies = [
     { name = "google-auth" },

@@ -5,6 +5,12 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.36.0] - 2026-12-28
+
+### Added
+
+- Review through EnMaaS, Red Hat's AI gateway, with `GATEHOUSE_PROVIDER=enmaas`: Luna 6 (`gpt-6-luna`) and Claude from one key, read from a file. The review model is now a runtime setting for every provider — `--model`, then `GATEHOUSE_MODEL`, then the provider default — so changing it needs no release. `GATEHOUSE_MAX_CONCURRENCY` caps how many model calls run at once (default 24), to tune down a gateway that rejects too many concurrent requests.
+
 ## [0.35.1] - 2026-12-28
 
 ### Fixed
