@@ -1,6 +1,6 @@
 # gatehouse
 
-Local AI code review using 8 concurrent LLM agents, called through [OpenRouter](https://openrouter.ai), or Claude on Google Vertex AI. Inspired by [diffray](https://github.com/nicepkg/diffray)'s multi-agent architecture and anti-noise prompting.
+Local AI code review using 8 concurrent LLM agents, called through [OpenRouter](https://openrouter.ai), Claude on Google Vertex AI, or EnMaaS (Red Hat's AI gateway). Inspired by [diffray](https://github.com/nicepkg/diffray)'s multi-agent architecture and anti-noise prompting.
 
 ## Install
 
@@ -166,6 +166,16 @@ Set `GATEHOUSE_LLM_BASE_URL` (environment or the same env file) to send requests
 Set `GATEHOUSE_PROVIDER=vertex` to review with Claude on Google Vertex AI instead of OpenRouter; no OpenRouter key is needed then. The project is `ANTHROPIC_VERTEX_PROJECT_ID` and the region `CLOUD_ML_REGION` (default `global`), the same variables Claude Code reads. Credentials are Google's Application Default Credentials (`GOOGLE_APPLICATION_CREDENTIALS`, or `gcloud auth application-default login`), exchanged for an access token that lasts about an hour and is refreshed before it expires; nothing is written to disk, and a failed refresh is retried like a dropped connection. Gatehouse fetches a first token before any agent runs, so missing or refused credentials exit 2 at once.
 
 The default Vertex model is `claude-sonnet-5`, at medium effort: the pre-push review is there to catch what the CI review would, and a reviewer that misses more costs a CI round. It is Sonnet 5 because that is the Sonnet the seats' Vertex project serves; `--model` picks another, such as `claude-sonnet-5-5` or the cheaper `claude-haiku-5-5` where a project serves them. There is no fallback model on Vertex. The usage report prices tokens at Anthropic's list price for these three models and reports 0 for any other.
+
+### EnMaaS (Red Hat's AI gateway)
+
+Set `GATEHOUSE_PROVIDER=enmaas` to review through [EnMaaS](https://api.enmaas.devshift.net), which serves Luna 6 (the default, `gpt-6-luna`) alongside Claude and the rest of its catalogue from one key — so a seat needs neither a Vertex project nor an OpenRouter account. The key is read from a file: `ENMAAS_API_KEY_FILE`, or `~/.config/enmaas/api-key` by default (so no secret touches a command line or the environment), with `ENMAAS_API_KEY` as a fallback. `ENMAAS_BASE_URL` overrides the gateway URL. The key and the base URL are checked before any agent runs, so a missing key or a bad URL exits 2 at once.
+
+EnMaaS speaks the OpenAI chat-completions API, so the reply is parsed as OpenRouter's is, but the request carries only the model and the messages: the gateway refuses OpenRouter's routing block and `gpt-6-luna` refuses any temperature but its default. There is no fallback model.
+
+### Choosing the model
+
+The model is a runtime setting for every provider: `--model` wins, then `GATEHOUSE_MODEL` (environment or env file), then the provider's default. So switching models — including EnMaaS's whole catalogue — needs no new release.
 
 ### Consensus votes
 

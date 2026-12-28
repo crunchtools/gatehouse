@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 import httpx
 
-from gatehouse import vertex
+from gatehouse import enmaas, vertex
 from gatehouse.agents import (
     CONSTITUTION,
     FINDING_FIELDS,
@@ -1059,6 +1059,10 @@ async def run_agent(
             try:
                 if vertex.enabled():
                     reply = await vertex.call_model(client, agent.system_prompt, user_prompt, model)
+                elif enmaas.enabled():
+                    reply = await enmaas.call_model(
+                        client, agent.system_prompt, user_prompt, model, api_key
+                    )
                 else:
                     reply = await call_model(
                         client, agent.system_prompt, user_prompt, model, api_key

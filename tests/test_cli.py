@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sys
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -90,3 +90,49 @@ def test_no_samples_flag_leaves_the_count_to_the_config(monkeypatch: pytest.Monk
     ):
         main()
     assert review.call_args.kwargs["samples"] is None
+
+
+def _model_passed(monkeypatch: pytest.MonkeyPatch, *argv: str) -> str:
+    """The model run_review is called with, for the environment already set up."""
+    monkeypatch.setattr(sys, "argv", ["gatehouse", *argv])
+    with (
+        patch("gatehouse.cli.run_review", new_callable=AsyncMock, return_value=0) as review,
+        pytest.raises(SystemExit),
+    ):
+        main()
+    return review.call_args.kwargs["model"]
+
+
+def _on_vertex(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GATEHOUSE_PROVIDER", "vertex")
+    monkeypatch.setenv("ANTHROPIC_VERTEX_PROJECT_ID", "p")
+    stand_in = "ya29.x"
+    credentials = MagicMock(valid=True, token=stand_in)
+    monkeypatch.setattr("google.auth.default", MagicMock(return_value=(credentials, "p")))
+
+
+def test_gatehouse_model_wins_over_the_openrouter_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OPENROUTER_API_KEY", "k")
+    monkeypatch.setenv("GATEHOUSE_MODEL", "openai/gpt-6-sol")
+    assert _model_passed(monkeypatch) == "openai/gpt-6-sol"
+
+
+def test_model_flag_wins_over_gatehouse_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENROUTER_API_KEY", "k")
+    monkeypatch.setenv("GATEHOUSE_MODEL", "openai/gpt-6-sol")
+    assert _model_passed(monkeypatch, "--model", "openai/gpt-6-luna") == "openai/gpt-6-luna"
+
+
+def test_gatehouse_model_wins_over_the_enmaas_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GATEHOUSE_PROVIDER", "enmaas")
+    monkeypatch.setenv("ENMAAS_API_KEY", "k")
+    monkeypatch.setenv("GATEHOUSE_MODEL", "gpt-6.3-astra")
+    assert _model_passed(monkeypatch) == "gpt-6.3-astra"
+
+
+def test_gatehouse_model_wins_over_the_vertex_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    _on_vertex(monkeypatch)
+    monkeypatch.setenv("GATEHOUSE_MODEL", "claude-opus-5-5")
+    assert _model_passed(monkeypatch) == "claude-opus-5-5"
