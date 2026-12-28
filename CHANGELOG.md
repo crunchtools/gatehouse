@@ -5,6 +5,8 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.35.1] - 2026-12-28
+
 ### Fixed
 
 - The default Vertex model is now `claude-sonnet-5`, the Sonnet the seats' Vertex project serves; `claude-sonnet-5-5` answered 404 there, so a Vertex review could not run at all.
