@@ -1,6 +1,6 @@
 # gatehouse
 
-Local AI code review using 8 concurrent LLM agents, called through [OpenRouter](https://openrouter.ai). Inspired by [diffray](https://github.com/nicepkg/diffray)'s multi-agent architecture and anti-noise prompting.
+Local AI code review using 8 concurrent LLM agents, called through [OpenRouter](https://openrouter.ai), or Claude on Google Vertex AI. Inspired by [diffray](https://github.com/nicepkg/diffray)'s multi-agent architecture and anti-noise prompting.
 
 ## Install
 
@@ -160,6 +160,12 @@ Gatehouse never writes this file — the pre-commit hook mounts your repository 
 Set `OPENROUTER_API_KEY`, or `OPENROUTER_API_KEY_FILE` pointing at a file that holds the key (the file wins when both are set). Either can live in `~/.config/mcp-env/gatehouse.env`. If `.gemini/styleguide.md` exists in the reviewed project, it is injected as context.
 
 Set `GATEHOUSE_LLM_BASE_URL` (environment or the same env file) to send requests to an OpenAI-compatible proxy instead of `https://openrouter.ai/api/v1`; `/chat/completions` is appended, so give the base URL only (an `https` URL with a host, or `http` only when the host is loopback or a private address, not ending in `/chat/completions`). The zero-retention provider policy (`zdr`, `data_collection: deny`) is still sent on every request, but pointing this at a proxy moves responsibility for zero retention to that proxy's operator.
+
+### Claude on Vertex AI
+
+Set `GATEHOUSE_PROVIDER=vertex` to review with Claude on Google Vertex AI instead of OpenRouter; no OpenRouter key is needed then. The project is `ANTHROPIC_VERTEX_PROJECT_ID` and the region `CLOUD_ML_REGION` (default `global`), the same variables Claude Code reads. Credentials are Google's Application Default Credentials (`GOOGLE_APPLICATION_CREDENTIALS`, or `gcloud auth application-default login`), exchanged for an access token that lasts about an hour and is refreshed before it expires; nothing is written to disk, and a failed refresh is retried like a dropped connection. Gatehouse fetches a first token before any agent runs, so missing or refused credentials exit 2 at once.
+
+The default Vertex model is `claude-sonnet-5-5`, at medium effort: the pre-push review is there to catch what the CI review would, and a reviewer that misses more costs a CI round. `--model claude-haiku-5-5` is the cheap option. There is no fallback model on Vertex. The usage report prices tokens at Anthropic's list price for these two models and reports 0 for any other.
 
 ### Consensus votes
 

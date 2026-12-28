@@ -24,3 +24,11 @@ file = "Containerfile"
 evidence = "FROM quay.io/hummingbird/python:3.14-builder AS pkgs"
 status = "not-a-bug"
 reason = "Every Hummingbird FROM in this file tracks the same rolling tag so scheduled rebuilds pick up CVE fixes; this temporary stage follows that convention, and pinning a digest here was ruled out for the FIPS-builder workaround."
+
+[[findings]]
+agent = "constitution"
+category = "constitution"
+file = "pyproject.toml"
+evidence = "\"google-auth>=2.40\","
+status = "not-a-bug"
+reason = "The immutable pin is uv.lock (google-auth 2.63.3, with hashes), which the image installs with uv export --frozen; pyproject.toml keeps a floor like httpx and pathspec, and Renovate proposes lock updates."

@@ -29,3 +29,11 @@ def _no_repo_ledger(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     review tests did not expect.
     """
     monkeypatch.chdir(tmp_path)
+
+
+@pytest.fixture(autouse=True)
+def _openrouter_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep a Vertex seat's own environment from switching the tests to Vertex."""
+    monkeypatch.delenv("GATEHOUSE_PROVIDER", raising=False)
+    monkeypatch.delenv("ANTHROPIC_VERTEX_PROJECT_ID", raising=False)
+    monkeypatch.delenv("CLOUD_ML_REGION", raising=False)
