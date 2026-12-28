@@ -48,6 +48,35 @@ DEFAULT_KEY_FILE = Path.home() / ".config" / "enmaas" / "api-key"
 # of several providers can return and Anthropic's own 529 overload, which EnMaaS
 # passes through for its Claude models.
 RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504, 529})
+# The gateway's judge returns 403 with this reason when it is saturated, where a
+# plain upstream would 429: a "busy" 403 is a rate limit in disguise and is
+# retried with backoff. Every other 403 (a real refusal, a flagged request) is
+# not retryable and raises at once.
+BUSY_REASON = "busy"
+
+
+def _is_busy(response: httpx.Response) -> bool:
+    """True when a 403 is the gateway judge's "busy" signal, not a real refusal.
+
+    Reads ``block_reason``/``reason`` from the JSON body, top level or under an
+    ``error``/``detail`` object. A body that is not JSON, or says anything else,
+    is a genuine 403.
+    """
+    try:
+        body = response.json()
+    except ValueError:
+        return False
+    candidates = [body]
+    if isinstance(body, dict):
+        candidates += [body.get("error"), body.get("detail")]
+    for obj in candidates:
+        if not isinstance(obj, dict):
+            continue
+        for key in ("block_reason", "reason"):
+            value = obj.get(key)
+            if isinstance(value, str) and value.strip().lower() == BUSY_REASON:
+                return True
+    return False
 
 
 def enabled() -> bool:
@@ -111,11 +140,13 @@ async def call_model(
     The payload carries only the model and the messages: EnMaaS refuses the
     ``provider`` routing block OpenRouter takes, and gpt-6-luna refuses any
     temperature but its default. There is no fallback model -- EnMaaS is one
-    gateway -- so an error status outside RETRYABLE_STATUSES raises at once.
+    gateway -- so an error status that is not retryable raises at once.
 
-    Retries on RETRYABLE_STATUSES, on a 200 that carried no review, and on
-    transport errors, with jittered exponential backoff, sleeping at most
-    MAX_TOTAL_BACKOFF in all. Raises the last error once retries are exhausted.
+    Retries on RETRYABLE_STATUSES, on a 403 the gateway judge returns when it is
+    busy (a rate limit in disguise -- see _is_busy), on a 200 that carried no
+    review, and on transport errors, with jittered exponential backoff, sleeping
+    at most MAX_TOTAL_BACKOFF in all. Raises the last error once retries are
+    exhausted.
     """
     url = api_url()
     payload: dict[str, Any] = {
@@ -142,7 +173,9 @@ async def call_model(
             last_error = exc
             delay = _backoff(None, attempt)
             continue
-        if response.status_code in RETRYABLE_STATUSES:
+        if response.status_code in RETRYABLE_STATUSES or (
+            response.status_code == 403 and _is_busy(response)
+        ):
             delay = _backoff(response, attempt)
             last_error = httpx.HTTPStatusError(
                 f"{response.status_code}", request=response.request, response=response

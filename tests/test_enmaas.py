@@ -182,6 +182,46 @@ async def test_a_client_error_raises_at_once(on_enmaas: None) -> None:
     assert client.post.call_count == 1
 
 
+def _forbidden(body: Any) -> httpx.Response:
+    return httpx.Response(403, json=body, request=httpx.Request("POST", "https://x"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"block_reason": "busy"},
+        {"reason": "BUSY"},
+        {"error": {"reason": "busy"}},
+        {"detail": {"block_reason": "busy"}},
+    ],
+)
+async def test_a_busy_403_is_retried(on_enmaas: None, body: Any) -> None:
+    """The gateway judge 403s with reason "busy" when saturated -- a rate limit, so retry it."""
+    del on_enmaas
+    client = AsyncMock(spec=httpx.AsyncClient)
+    client.post = AsyncMock(side_effect=[_forbidden(body), _reply()])
+    with patch("asyncio.sleep", new_callable=AsyncMock) as slept:
+        reply = await enmaas.call_model(client, "s", "u", "gpt-6-luna", "k")
+    assert reply.text == "[]"
+    assert client.post.call_count == 2
+    slept.assert_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body",
+    [{"reason": "flagged"}, {"block_reason": "credential_in_request"}, {}, "forbidden"],
+)
+async def test_a_non_busy_403_raises_at_once(on_enmaas: None, body: Any) -> None:
+    del on_enmaas
+    client = AsyncMock(spec=httpx.AsyncClient)
+    client.post = AsyncMock(return_value=_forbidden(body))
+    with pytest.raises(httpx.HTTPStatusError):
+        await enmaas.call_model(client, "s", "u", "gpt-6-luna", "k")
+    assert client.post.call_count == 1
+
+
 @pytest.mark.asyncio
 async def test_rate_limits_raise_after_max_retries(on_enmaas: None) -> None:
     del on_enmaas
