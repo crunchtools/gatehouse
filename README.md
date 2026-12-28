@@ -165,7 +165,7 @@ Set `GATEHOUSE_LLM_BASE_URL` (environment or the same env file) to send requests
 
 Set `GATEHOUSE_PROVIDER=vertex` to review with Claude on Google Vertex AI instead of OpenRouter; no OpenRouter key is needed then. The project is `ANTHROPIC_VERTEX_PROJECT_ID` and the region `CLOUD_ML_REGION` (default `global`), the same variables Claude Code reads. Credentials are Google's Application Default Credentials (`GOOGLE_APPLICATION_CREDENTIALS`, or `gcloud auth application-default login`), exchanged for an access token that lasts about an hour and is refreshed before it expires; nothing is written to disk, and a failed refresh is retried like a dropped connection. Gatehouse fetches a first token before any agent runs, so missing or refused credentials exit 2 at once.
 
-The default Vertex model is `claude-sonnet-5-5`, at medium effort: the pre-push review is there to catch what the CI review would, and a reviewer that misses more costs a CI round. `--model claude-haiku-5-5` is the cheap option. There is no fallback model on Vertex. The usage report prices tokens at Anthropic's list price for these two models and reports 0 for any other.
+The default Vertex model is `claude-sonnet-5`, at medium effort: the pre-push review is there to catch what the CI review would, and a reviewer that misses more costs a CI round. It is Sonnet 5 because that is the Sonnet the seats' Vertex project serves; `--model` picks another, such as `claude-sonnet-5-5` or the cheaper `claude-haiku-5-5` where a project serves them. There is no fallback model on Vertex. The usage report prices tokens at Anthropic's list price for these three models and reports 0 for any other.
 
 ### Consensus votes
 
