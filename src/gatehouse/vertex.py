@@ -80,10 +80,13 @@ def enabled() -> bool:
 
 
 def check_provider() -> None:
-    """Raise ValueError, naming the variable, for a provider gatehouse does not know."""
+    """Raise ValueError, naming the variable, for a provider gatehouse does not know.
+
+    The one gate over every provider's name (enmaas lives in its own module).
+    """
     value = os.environ.get(PROVIDER_ENV, "").strip().lower()
-    if value not in ("", "openrouter", "vertex"):
-        raise ValueError(f"{PROVIDER_ENV} must be openrouter or vertex, got {value!r}")
+    if value not in ("", "openrouter", "vertex", "enmaas"):
+        raise ValueError(f"{PROVIDER_ENV} must be openrouter, vertex or enmaas, got {value!r}")
 
 
 @dataclass(frozen=True)

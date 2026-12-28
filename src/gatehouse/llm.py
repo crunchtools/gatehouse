@@ -122,6 +122,36 @@ def _is_private(host: str) -> bool:
     return any(address in network for network in PRIVATE_NETWORKS)
 
 
+def completions_url(raw: str, env_name: str) -> str:
+    """A non-empty base URL validated and turned into its chat-completions URL.
+
+    Shared by every OpenAI-shaped provider (OpenRouter here, EnMaaS in
+    ``enmaas``) so the http/key-leak guard lives in one place. Raises
+    ValueError, naming ``env_name``, when ``raw`` is not an http(s) base URL
+    with a host, carries an API key over plain http to a host this machine does
+    not control, or already ends in /chat/completions.
+    """
+    try:
+        parts = urlsplit(raw)
+        host = parts.hostname
+    except ValueError:
+        parts, host = None, None
+    if parts is None or parts.scheme not in ("http", "https") or not host:
+        raise ValueError(f"{env_name} must be an http(s) URL with a host, got {raw!r}")
+    if parts.scheme == "http" and not _is_private(host):
+        raise ValueError(
+            f"{env_name} must use https unless the host is loopback or on a "
+            f"private network; plain http would send the API key unencrypted "
+            f"across a network this host does not control, got {raw!r}"
+        )
+    base = raw.rstrip("/")
+    if base.endswith(COMPLETIONS_PATH):
+        raise ValueError(
+            f"{env_name} must be a base URL; {COMPLETIONS_PATH} is appended for you, got {raw!r}"
+        )
+    return base + COMPLETIONS_PATH
+
+
 def llm_url() -> str:
     """The chat-completions URL, from GATEHOUSE_LLM_BASE_URL or the OpenRouter default.
 
@@ -132,26 +162,7 @@ def llm_url() -> str:
     raw = os.environ.get(BASE_URL_ENV, "").strip()
     if not raw:
         return OPENROUTER_API_URL
-    try:
-        parts = urlsplit(raw)
-        host = parts.hostname
-    except ValueError:
-        parts, host = None, None
-    if parts is None or parts.scheme not in ("http", "https") or not host:
-        raise ValueError(f"{BASE_URL_ENV} must be an http(s) URL with a host, got {raw!r}")
-    if parts.scheme == "http" and not _is_private(host):
-        raise ValueError(
-            f"{BASE_URL_ENV} must use https unless the host is loopback or on a "
-            f"private network; plain http would send the API key unencrypted "
-            f"across a network this host does not control, got {raw!r}"
-        )
-    base = raw.rstrip("/")
-    if base.endswith(COMPLETIONS_PATH):
-        raise ValueError(
-            f"{BASE_URL_ENV} must be a base URL; {COMPLETIONS_PATH} is appended for you, "
-            f"got {raw!r}"
-        )
-    return base + COMPLETIONS_PATH
+    return completions_url(raw, BASE_URL_ENV)
 
 
 def _number(value: Any) -> float:

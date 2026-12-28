@@ -23,7 +23,7 @@ from gatehouse.agents import (
     SECURITY_SCAN,
     TEST_COVERAGE,
 )
-from gatehouse.config import CONFIG_FILE
+from gatehouse.config import CONFIG_FILE, ConfigError
 from gatehouse.consensus import (
     BLOCKING_SEVERITIES,
     BLOCKING_VOTES_KEY,
@@ -36,6 +36,7 @@ from gatehouse.llm import Completion
 from gatehouse.review import (
     CONFIDENCE_THRESHOLD,
     MAX_ADVISORY_LOWS,
+    MAX_CONCURRENT_CALLS,
     _cap_advisory_lows,
     _drop_reraised,
     _evidence_haystack,
@@ -44,6 +45,7 @@ from gatehouse.review import (
     _has_blocking_findings,
     _save_usage,
     load_constitution,
+    max_concurrency,
     run_review,
 )
 
@@ -1231,7 +1233,7 @@ async def test_run_agents_never_exceed_call_cap_with_retries() -> None:
     model = AsyncMock(return_value=Completion("No issues."))
     with patch("gatehouse.review.call_model", model):
         runs = await review._run_agents(
-            prompts, model="m", api_key="k", verbose=False, config=config
+            prompts, model="m", api_key="k", verbose=False, config=config, concurrency=24
         )
     assert model.await_count == MAX_TOTAL_CALLS
     assert sum(len(run.replies) for run in runs) == MAX_TOTAL_CALLS
@@ -2285,4 +2287,29 @@ async def test_run_review_clean_review_that_cannot_be_posted_exits_2() -> None:
         exit_code = await run_review(
             base="main", agent_slugs=["bugs"], advisory=True, api_key="test-key", comment=True
         )
+    assert exit_code == 2
+
+
+def test_max_concurrency_defaults_to_the_constant(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("GATEHOUSE_MAX_CONCURRENCY", raising=False)
+    assert max_concurrency() == MAX_CONCURRENT_CALLS
+
+
+def test_max_concurrency_setting_wins(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GATEHOUSE_MAX_CONCURRENCY", "7")
+    assert max_concurrency() == 7
+
+
+@pytest.mark.parametrize("value", ["0", "-3", "seven", "1.5"])
+def test_max_concurrency_refuses_a_bad_value(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv("GATEHOUSE_MAX_CONCURRENCY", value)
+    with pytest.raises(ConfigError, match="GATEHOUSE_MAX_CONCURRENCY"):
+        max_concurrency()
+
+
+@pytest.mark.asyncio
+async def test_run_review_exits_2_on_a_bad_concurrency(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GATEHOUSE_MAX_CONCURRENCY", "0")
+    with patch("gatehouse.review.get_git_diff", return_value=MOCK_DIFF):
+        exit_code = await run_review(base="main", agent_slugs=["bugs"], api_key="test-key")
     assert exit_code == 2

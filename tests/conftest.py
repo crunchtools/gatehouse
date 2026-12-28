@@ -33,7 +33,23 @@ def _no_repo_ledger(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 
 @pytest.fixture(autouse=True)
 def _openrouter_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep a Vertex seat's own environment from switching the tests to Vertex."""
+    """Keep a seat's own environment from switching the tests off OpenRouter."""
     monkeypatch.delenv("GATEHOUSE_PROVIDER", raising=False)
+    monkeypatch.delenv("GATEHOUSE_MODEL", raising=False)
+    monkeypatch.delenv("GATEHOUSE_MAX_CONCURRENCY", raising=False)
     monkeypatch.delenv("ANTHROPIC_VERTEX_PROJECT_ID", raising=False)
     monkeypatch.delenv("CLOUD_ML_REGION", raising=False)
+    monkeypatch.delenv("ENMAAS_API_KEY", raising=False)
+    monkeypatch.delenv("ENMAAS_API_KEY_FILE", raising=False)
+    monkeypatch.delenv("ENMAAS_BASE_URL", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_enmaas_key(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Never read a seat's real ~/.config/enmaas/api-key during the tests.
+
+    The default key file exists on an EnMaaS seat, so without this a test that
+    selects EnMaaS would read (and could print) the live key. A test that means
+    to exercise the default file points this at its own fixture.
+    """
+    monkeypatch.setattr("gatehouse.enmaas.DEFAULT_KEY_FILE", tmp_path / "no-enmaas-key")

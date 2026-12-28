@@ -9,11 +9,20 @@ import re
 import sys
 from pathlib import Path
 
-from gatehouse import vertex
+from gatehouse import enmaas, vertex
 from gatehouse.llm import DEFAULT_MODEL, llm_url
 from gatehouse.review import REQUIRED_LOW_AGENTS, run_review
 
 ENV_FILE = Path.home() / ".config" / "mcp-env" / "gatehouse.env"
+# The model, like the provider, is a runtime setting: --model wins, then
+# GATEHOUSE_MODEL (env or env file), then each provider's code default. So a
+# model change needs no Gatehouse release.
+MODEL_ENV = "GATEHOUSE_MODEL"
+
+
+def pick_model(flag: str | None, default: str) -> str:
+    """The model to use: the --model flag, then GATEHOUSE_MODEL, then the default."""
+    return flag or os.environ.get(MODEL_ENV, "").strip() or default
 
 
 def load_env_file(path: Path) -> None:
@@ -114,8 +123,9 @@ def main() -> None:
     parser.add_argument(
         "--model",
         default=None,
-        help=f"OpenRouter model slug (default: {DEFAULT_MODEL}), or with "
-        f"GATEHOUSE_PROVIDER=vertex a Vertex Claude model (default: {vertex.DEFAULT_MODEL})",
+        help=f"Model slug, overriding GATEHOUSE_MODEL and the provider default: "
+        f"OpenRouter {DEFAULT_MODEL}, with GATEHOUSE_PROVIDER=vertex a Vertex Claude "
+        f"model ({vertex.DEFAULT_MODEL}), with =enmaas an EnMaaS model ({enmaas.DEFAULT_MODEL})",
     )
     parser.add_argument(
         "--constitution",
@@ -195,11 +205,14 @@ def main() -> None:
     try:
         vertex.check_provider()
         if vertex.enabled():
-            api_key, model = "", args.model or vertex.DEFAULT_MODEL
+            api_key, model = "", pick_model(args.model, vertex.DEFAULT_MODEL)
             vertex.target().url(model)
             vertex.token().fresh()
+        elif enmaas.enabled():
+            api_key, model = enmaas.api_key(), pick_model(args.model, enmaas.DEFAULT_MODEL)
+            enmaas.api_url()
         else:
-            api_key, model = openrouter_key(), args.model or DEFAULT_MODEL
+            api_key, model = openrouter_key(), pick_model(args.model, DEFAULT_MODEL)
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(2)
