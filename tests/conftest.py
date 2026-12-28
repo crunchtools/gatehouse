@@ -36,6 +36,7 @@ def _openrouter_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep a seat's own environment from switching the tests off OpenRouter."""
     monkeypatch.delenv("GATEHOUSE_PROVIDER", raising=False)
     monkeypatch.delenv("GATEHOUSE_MODEL", raising=False)
+    monkeypatch.delenv("GATEHOUSE_MAX_CONCURRENCY", raising=False)
     monkeypatch.delenv("ANTHROPIC_VERTEX_PROJECT_ID", raising=False)
     monkeypatch.delenv("CLOUD_ML_REGION", raising=False)
     monkeypatch.delenv("ENMAAS_API_KEY", raising=False)

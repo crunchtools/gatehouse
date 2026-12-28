@@ -177,6 +177,8 @@ EnMaaS speaks the OpenAI chat-completions API, so the reply is parsed as OpenRou
 
 The model is a runtime setting for every provider: `--model` wins, then `GATEHOUSE_MODEL` (environment or env file), then the provider's default. So switching models — including EnMaaS's whole catalogue — needs no new release.
 
+`GATEHOUSE_MAX_CONCURRENCY` caps how many model calls run at once (default 24). Lower it for a gateway that rejects too many concurrent requests — EnMaaS, for one, can 503 above a handful; a non-positive value is a usage error and exits 2.
+
 ### Consensus votes
 
 The sample counts and thresholds live in `gatehouse.toml` at the reviewed repository's root. Every key is optional and overlays the shipped defaults:

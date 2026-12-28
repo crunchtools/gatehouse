@@ -190,6 +190,24 @@ class AgentOutcome(NamedTuple):
 
 
 MAX_CONCURRENT_CALLS = 24
+MAX_CONCURRENCY_ENV = "GATEHOUSE_MAX_CONCURRENCY"
+
+
+def max_concurrency() -> int:
+    """How many model calls may be in flight at once: the setting, else the default.
+
+    GATEHOUSE_MAX_CONCURRENCY (environment or env file) over MAX_CONCURRENT_CALLS,
+    read at call time so a change needs no release. A gateway that 503s above a
+    few concurrent calls is tuned down with it. Raises ConfigError, naming the
+    variable, when the value is not a positive integer.
+    """
+    value = int_from_env(os.environ.get(MAX_CONCURRENCY_ENV), MAX_CONCURRENCY_ENV)
+    if value is None:
+        return MAX_CONCURRENT_CALLS
+    if value <= 0:
+        raise ConfigError(f"{MAX_CONCURRENCY_ENV} must be positive, got {value}")
+    return value
+
 
 # What a provider status means to whoever has to fix it.
 _STATUS_LABELS: dict[int, str] = {
@@ -882,6 +900,28 @@ def _consensus_config(
     return config
 
 
+def _run_settings(
+    agents: list[Agent],
+    samples: int | None,
+    report_votes: int | None,
+    verbose: bool,
+) -> tuple[ConsensusConfig, int] | None:
+    """The consensus config and the concurrency for this review, or None if either is bad.
+
+    Both are read before any model is called, so a bad value is reported and the
+    review does not start -- no tokens are spent on it. None is the one "cannot
+    run" signal run_review turns into exit 2.
+    """
+    config = _consensus_config(agents, samples, report_votes, verbose)
+    if config is None:
+        return None
+    try:
+        return config, max_concurrency()
+    except ConfigError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return None
+
+
 def _filter_outcomes(
     outcomes: list[AgentOutcome],
     haystack: str,
@@ -1277,8 +1317,9 @@ async def _run_agents(
     api_key: str,
     verbose: bool,
     config: ConsensusConfig,
+    concurrency: int,
 ) -> list[AgentRun]:
-    """Run every agent's samples concurrently, at most MAX_CONCURRENT_CALLS at once.
+    """Run every agent's samples concurrently, at most ``concurrency`` at once.
 
     One agent with n samples is n independent calls on the same prompt: the
     model's own variation between them is what the tally measures.
@@ -1286,7 +1327,7 @@ async def _run_agents(
     planned = sum(config.samples_for(agent.slug) for agent, _ in prompts)
     retry_budget = RetryBudget(planned)
     async with httpx.AsyncClient() as client:
-        semaphore = asyncio.Semaphore(MAX_CONCURRENT_CALLS)
+        semaphore = asyncio.Semaphore(concurrency)
         return await asyncio.gather(
             *(
                 run_agent(
@@ -1540,9 +1581,10 @@ async def run_review(
     ledger_texts = _ledger_texts()
     ledger = _ledger_entries(ledger_texts[0])
     agents = get_agents(agent_slugs)
-    config = _consensus_config(agents, samples, report_votes, verbose)
-    if config is None:
+    settings = _run_settings(agents, samples, report_votes, verbose)
+    if settings is None:
         return 2
+    config, concurrency = settings
     styleguide = load_styleguide()
     file_listing = filter_listing(get_file_listing(), spec)
     owner = _repo_owner()
@@ -1560,7 +1602,14 @@ async def run_review(
     )
 
     threads = asyncio.create_task(asyncio.to_thread(fetch_answered_threads)) if comment else None
-    raw = await _run_agents(prompts, model=model, api_key=api_key, verbose=verbose, config=config)
+    raw = await _run_agents(
+        prompts,
+        model=model,
+        api_key=api_key,
+        verbose=verbose,
+        config=config,
+        concurrency=concurrency,
+    )
     outcomes = _collect(raw)
 
     failed = tuple(

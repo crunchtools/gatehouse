@@ -148,14 +148,17 @@ async def test_request_sends_only_model_and_messages_with_a_bearer(on_enmaas: No
 
 
 @pytest.mark.asyncio
-async def test_overloaded_is_retried(on_enmaas: None) -> None:
+@pytest.mark.parametrize("status", [429, 503, 500, 502, 504, 529])
+async def test_a_retryable_status_is_retried_with_backoff(on_enmaas: None, status: int) -> None:
+    """503 and 429 (what the gateway returns under load), and the rest, back off and retry."""
     del on_enmaas
     client = AsyncMock(spec=httpx.AsyncClient)
-    client.post = AsyncMock(side_effect=[_status(529), _reply()])
-    with patch("asyncio.sleep", new_callable=AsyncMock):
+    client.post = AsyncMock(side_effect=[_status(status), _reply()])
+    with patch("asyncio.sleep", new_callable=AsyncMock) as slept:
         reply = await enmaas.call_model(client, "s", "u", "gpt-6-luna", "k")
     assert reply.text == "[]"
     assert client.post.call_count == 2
+    slept.assert_awaited()  # it waited before the retry
 
 
 @pytest.mark.asyncio
