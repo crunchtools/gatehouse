@@ -41,8 +41,9 @@ REGION_ENV = "CLOUD_ML_REGION"
 DEFAULT_REGION = "global"
 # Sonnet, not Haiku: the pre-push review exists to find what CI's review would,
 # before a push pays for a CI round, so a reviewer that misses more costs more
-# than it saves. --model claude-haiku-5-5 is the cheap option.
-DEFAULT_MODEL = "claude-sonnet-5-5"
+# than it saves. Sonnet 5 rather than 5.5 because it is the Sonnet the seats'
+# Vertex project serves: 5.5 answers 404 there. --model picks another.
+DEFAULT_MODEL = "claude-sonnet-5"
 ANTHROPIC_VERSION = "vertex-2023-10-16"
 # Enough for a long findings array; a reply that hits it fails to parse and is
 # asked for again, as any malformed reply is.
@@ -63,6 +64,7 @@ PRICE_UNIT = 1_000_000
 CACHE_WRITE_RATE = 1.25
 CACHE_READ_RATE = 0.1
 PRICES: dict[str, tuple[float, float]] = {
+    "claude-sonnet-5": (2.00, 10.00),
     "claude-sonnet-5-5": (2.00, 10.00),
     "claude-haiku-5-5": (0.10, 0.50),
 }

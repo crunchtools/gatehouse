@@ -228,6 +228,8 @@ def test_cli_on_vertex_needs_no_openrouter_key(
         main()
     assert exit_info.value.code == 0
     assert review.call_args.kwargs["model"] == vertex.DEFAULT_MODEL
+    assert vertex.DEFAULT_MODEL == "claude-sonnet-5"
+    assert vertex.DEFAULT_MODEL in vertex.PRICES
     assert review.call_args.kwargs["api_key"] == ""
 
 
