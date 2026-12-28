@@ -1,3 +1,3 @@
 """Gatehouse -- local AI code review using concurrent LLM agents."""
 
-__version__ = "0.34.1"
+__version__ = "0.35.0"
