@@ -165,17 +165,19 @@ Set `GATEHOUSE_LLM_BASE_URL` (environment or the same env file) to send requests
 
 Set `GATEHOUSE_PROVIDER=vertex` to review with Claude on Google Vertex AI instead of OpenRouter; no OpenRouter key is needed then. The project is `ANTHROPIC_VERTEX_PROJECT_ID` and the region `CLOUD_ML_REGION` (default `global`), the same variables Claude Code reads. Credentials are Google's Application Default Credentials (`GOOGLE_APPLICATION_CREDENTIALS`, or `gcloud auth application-default login`), exchanged for an access token that lasts about an hour and is refreshed before it expires; nothing is written to disk, and a failed refresh is retried like a dropped connection. Gatehouse fetches a first token before any agent runs, so missing or refused credentials exit 2 at once.
 
-The default Vertex model is `claude-sonnet-5`, at medium effort: the pre-push review is there to catch what the CI review would, and a reviewer that misses more costs a CI round. It is Sonnet 5 because that is the Sonnet the seats' Vertex project serves; `--model` picks another, such as `claude-sonnet-5-5` or the cheaper `claude-haiku-5-5` where a project serves them. There is no fallback model on Vertex. The usage report prices tokens at Anthropic's list price for these three models and reports 0 for any other.
+The default Vertex model is `claude-sonnet-5`, at medium effort: the pre-push review is there to catch what the CI review would, and a reviewer that misses more costs a CI round. It is Sonnet 5 because that is the Sonnet the seats' Vertex project serves; `--model` picks another, such as `claude-sonnet-5-5` or the cheaper `claude-haiku-5-5` where a project serves them. The fallback model (see [Choosing the model](#choosing-the-model)) is `claude-opus-4-8`. The usage report prices tokens at Anthropic's list price for these four models and reports 0 for any other.
 
 ### EnMaaS (Red Hat's AI gateway)
 
 Set `GATEHOUSE_PROVIDER=enmaas` to review through [EnMaaS](https://api.enmaas.devshift.net), which serves Luna 6 (the default, `gpt-6-luna`) alongside Claude and the rest of its catalogue from one key — so a seat needs neither a Vertex project nor an OpenRouter account. The key is read from a file: `ENMAAS_API_KEY_FILE`, or `~/.config/enmaas/api-key` by default (so no secret touches a command line or the environment), with `ENMAAS_API_KEY` as a fallback. `ENMAAS_BASE_URL` overrides the gateway URL. The key and the base URL are checked before any agent runs, so a missing key or a bad URL exits 2 at once.
 
-EnMaaS speaks the OpenAI chat-completions API, so the reply is parsed as OpenRouter's is, but the request carries only the model and the messages: the gateway refuses OpenRouter's routing block and `gpt-6-luna` refuses any temperature but its default. There is no fallback model.
+EnMaaS speaks the OpenAI chat-completions API, so the reply is parsed as OpenRouter's is, but the request carries only the model and the messages: the gateway refuses OpenRouter's routing block and `gpt-6-luna` refuses any temperature but its default. There is no default fallback model; `GATEHOUSE_FALLBACK_MODEL` sets one.
 
 ### Choosing the model
 
 The model is a runtime setting for every provider: `--model` wins, then `GATEHOUSE_MODEL` (environment or env file), then the provider's default. So switching models — including EnMaaS's whole catalogue — needs no new release.
+
+A reply that is no review — `null`, empty, prose, or a refusal — is never taken as a clean one. Gatehouse logs why the model stopped and the first 200 characters of what it said, then asks the fallback model once (logged as `fallback=yes`) before calling the review incomplete. `GATEHOUSE_FALLBACK_MODEL` (environment or env file) names that model; the defaults are `google/gemini-3.5-flash-lite` on OpenRouter and `claude-opus-4-8` on Vertex. Where there is none, the same model is asked again. These extra calls count toward the 40-call limit.
 
 `GATEHOUSE_MAX_CONCURRENCY` caps how many model calls run at once (default 24). Lower it for a gateway that rejects too many concurrent requests — EnMaaS, for one, can 503 above a handful; a non-positive value is a usage error and exits 2.
 

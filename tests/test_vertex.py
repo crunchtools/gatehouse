@@ -119,6 +119,8 @@ async def test_request_is_anthropic_messages_with_a_bearer_token(on_vertex: Magi
     # Vertex takes the model from the URL; the current models refuse a temperature.
     assert "model" not in body
     assert "temperature" not in body
+    # Without it Opus 4.8, the fallback, reasons in the reply itself.
+    assert body["thinking"] == {"type": "adaptive"}
     assert reply.text == '[{"a": 1}]'
     assert reply.model == "claude-sonnet-5-5"
     assert not reply.fallback
@@ -140,8 +142,7 @@ async def test_overloaded_is_retried(on_vertex: MagicMock) -> None:
 async def test_a_reply_with_no_text_is_retried(on_vertex: MagicMock) -> None:
     del on_vertex
     client = AsyncMock(spec=httpx.AsyncClient)
-    refusal = _reply("", stop_reason="refusal")
-    client.post = AsyncMock(side_effect=[refusal, _reply()])
+    client.post = AsyncMock(side_effect=[_reply("", stop_reason="end_turn"), _reply()])
     with patch("asyncio.sleep", new_callable=AsyncMock):
         reply = await vertex.call_model(client, "s", "u", "claude-sonnet-5-5")
     assert reply.text == "[]"
@@ -377,3 +378,95 @@ def test_text_blocks_are_joined_around_thinking() -> None:
         ]
     }
     assert vertex._reply_text(body) == '[{"a": 1}]'
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_raises_at_once_and_says_so(on_vertex: MagicMock) -> None:
+    """Even one that also said "[]": a declined review is not a clean one."""
+    del on_vertex
+    client = AsyncMock(spec=httpx.AsyncClient)
+    client.post = AsyncMock(return_value=_reply("[]", stop_reason="refusal"))
+    with pytest.raises(httpx.HTTPStatusError, match="stop_reason=refusal"):
+        await vertex.call_model(client, "s", "u", "claude-sonnet-5")
+    assert client.post.call_count == 1
+
+
+async def _review(client: AsyncMock) -> Any:
+    """One Constitution sample on Vertex's default model, over a mocked HTTP client."""
+    from gatehouse.agents import CONSTITUTION
+    from gatehouse.review import RetryBudget, run_agent
+
+    with patch("asyncio.sleep", new_callable=AsyncMock):
+        return await run_agent(
+            client,
+            CONSTITUTION,
+            user_prompt="diff",
+            model=vertex.DEFAULT_MODEL,
+            api_key="",
+            verbose=False,
+            semaphore=asyncio.Semaphore(1),
+            retry_budget=RetryBudget(1),
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("text", "stop_reason"),
+    [
+        ("null", "end_turn"),
+        ("", "end_turn"),
+        ("I found nothing to report.", "end_turn"),
+        ("", "refusal"),
+    ],
+)
+async def test_no_review_goes_to_the_fallback_model(
+    on_vertex: MagicMock, capsys: pytest.CaptureFixture[str], text: str, stop_reason: str
+) -> None:
+    """The bad reply's head and stop reason are logged, and Opus finishes the review."""
+    del on_vertex
+
+    async def post(url: str, **_kwargs: Any) -> httpx.Response:
+        if vertex.FALLBACK_MODEL in url:
+            return _reply(model=vertex.FALLBACK_MODEL, stop_reason="end_turn")
+        return _reply(text, model=vertex.DEFAULT_MODEL, stop_reason=stop_reason)
+
+    client = AsyncMock(spec=httpx.AsyncClient)
+    client.post = AsyncMock(side_effect=post)
+    run = await _review(client)
+
+    assert run.findings == []
+    assert run.reason is None
+    err = capsys.readouterr().err
+    assert f"asking {vertex.FALLBACK_MODEL}" in err
+    assert f"stop_reason={stop_reason} reply={text!r}" in err
+    assert f"model={vertex.FALLBACK_MODEL}" in err
+    assert "fallback=yes" in err
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("text", "stop_reason"), [("null", "end_turn"), ("[]", "refusal")])
+async def test_no_review_from_either_model_is_unfinished(
+    on_vertex: MagicMock, text: str, stop_reason: str
+) -> None:
+    del on_vertex
+    client = AsyncMock(spec=httpx.AsyncClient)
+    client.post = AsyncMock(return_value=_reply(text, stop_reason=stop_reason))
+    run = await _review(client)
+    assert run.findings is None
+    assert run.reason is not None
+    assert client.post.call_count == 2
+
+
+def test_cli_bad_fallback_model_exits_2(
+    on_vertex: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    del on_vertex
+    monkeypatch.setenv("GATEHOUSE_FALLBACK_MODEL", "openai/gpt-6-luna")
+    monkeypatch.setattr(sys, "argv", ["gatehouse"])
+    with (
+        patch("gatehouse.cli.run_review", new_callable=AsyncMock) as review,
+        pytest.raises(SystemExit) as exit_info,
+    ):
+        main()
+    assert exit_info.value.code == 2
+    review.assert_not_called()

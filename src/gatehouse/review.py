@@ -9,6 +9,7 @@ import os
 import re
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -78,7 +79,7 @@ from gatehouse.ledger import (
 from gatehouse.ledger import (
     key as entry_key,
 )
-from gatehouse.llm import DEFAULT_MODEL, Completion, call_model
+from gatehouse.llm import DEFAULT_MODEL, FALLBACK_MODELS, Completion, call_model, reply_head
 from gatehouse.output import format_results, print_summary, strip_ansi
 from gatehouse.oversize import (
     MAX_DIFF_BYTES,
@@ -96,9 +97,13 @@ if TYPE_CHECKING:
     from gatehouse.refs import Resolver
 
 CONFIDENCE_THRESHOLD = 80
-# A reply that does not parse is asked for again once before the sample fails,
-# while the review is still under MAX_TOTAL_CALLS (see RetryBudget).
+# A reply that is no review is asked for again once, of the fallback model when
+# there is one, before the sample fails, while the review is still under
+# MAX_TOTAL_CALLS (see RetryBudget).
 PARSE_ATTEMPTS = 2
+FALLBACK_MODEL_ENV = "GATEHOUSE_FALLBACK_MODEL"
+# The failure class of a 200 that carried no review: empty, or a refusal.
+NO_REVIEW = "no review in the reply"
 # Stray quotes escaped per reply before giving up on repairing it.
 MAX_QUOTE_REPAIRS = 50
 # What the decoder says when a string ended at a quote that should have been
@@ -1062,7 +1067,7 @@ def _failure_class(exc: Exception) -> str:
     if isinstance(exc, httpx.HTTPStatusError):
         status = exc.response.status_code
         if status == http.HTTPStatus.OK:  # call_model: a 200 that carried no review
-            return "no review in the reply"
+            return NO_REVIEW
         label = _STATUS_LABELS.get(status)
         return f"HTTP {status} ({label})" if label else f"HTTP {status}"
     if isinstance(exc, httpx.TimeoutException):
@@ -1070,6 +1075,34 @@ def _failure_class(exc: Exception) -> str:
     if isinstance(exc, httpx.HTTPError):
         return "connection error"
     return "unparseable reply"
+
+
+def fallback_model(model: str) -> str:
+    """The model to ask when ``model`` answers with no review, or "" if there is none.
+
+    GATEHOUSE_FALLBACK_MODEL (environment or env file), then the provider's
+    default; EnMaaS has none. Read at call time, like the provider. "" too
+    when it is ``model`` itself.
+    """
+    if vertex.enabled():
+        default = vertex.FALLBACK_MODEL
+    elif enmaas.enabled():
+        default = ""
+    else:
+        default = FALLBACK_MODELS[0]
+    chosen = os.environ.get(FALLBACK_MODEL_ENV, "").strip() or default
+    return "" if chosen == model else chosen
+
+
+async def _call_provider(
+    client: httpx.AsyncClient, system_prompt: str, user_prompt: str, model: str, api_key: str
+) -> Completion:
+    """Send one prompt to the provider GATEHOUSE_PROVIDER selects."""
+    if vertex.enabled():
+        return await vertex.call_model(client, system_prompt, user_prompt, model)
+    if enmaas.enabled():
+        return await enmaas.call_model(client, system_prompt, user_prompt, model, api_key)
+    return await call_model(client, system_prompt, user_prompt, model, api_key)
 
 
 async def run_agent(
@@ -1086,49 +1119,52 @@ async def run_agent(
     """Run a single agent; return its findings, the model's replies, and why it failed.
 
     Findings are None, and the reason a failure class (see _failure_class),
-    only when the agent did not finish. A reply that does not parse is asked
-    for again once, if retry_budget has a call to spare. Logs the serving
-    model and token usage of every reply, even one whose findings do not
-    parse: the tokens were spent either way.
+    only when the agent did not finish. A reply that is no review (null,
+    empty, prose, a refusal) is never taken as clean: its head and stop reason
+    are logged, and the fallback model is asked once, or the same model where
+    there is none, if retry_budget has a call to spare. Logs the serving model
+    and token usage of every reply, even one whose findings do not parse: the
+    tokens were spent either way.
     """
     replies: list[Completion] = []
     findings: list[dict[str, Any]] | None = None
     reason: str | None = None
+    fallback = fallback_model(model)
     async with semaphore:
         for attempt in range(PARSE_ATTEMPTS):
+            asked = fallback if attempt and fallback else model
+            detail = ""
             try:
-                if vertex.enabled():
-                    reply = await vertex.call_model(client, agent.system_prompt, user_prompt, model)
-                elif enmaas.enabled():
-                    reply = await enmaas.call_model(
-                        client, agent.system_prompt, user_prompt, model, api_key
-                    )
-                else:
-                    reply = await call_model(
-                        client, agent.system_prompt, user_prompt, model, api_key
+                reply = await _call_provider(
+                    client, agent.system_prompt, user_prompt, asked, api_key
+                )
+                if asked != model:
+                    reply = replace(
+                        reply, requested=model, model=reply.model or asked, fell_back=True
                     )
                 replies.append(reply)
                 print(_usage_line(agent.slug, reply), file=sys.stderr)
                 if verbose:
                     print(f"\n--- {agent.name} raw response ---", file=sys.stderr)
                     print(reply.text, file=sys.stderr)
+                detail = (
+                    f" stop_reason={reply.stop_reason or 'unknown'} reply={reply_head(reply.text)}"
+                )
                 findings, reason = _parse_findings(reply.text), None
                 break
-            except httpx.HTTPError as exc:
-                # call_model has already retried; asking again would not help.
-                print(f"Error: {agent.name} did not finish: {exc!r}", file=sys.stderr)
+            except (httpx.HTTPError, ValueError, TypeError) as exc:
                 reason = _failure_class(exc)
-                break
-            except (ValueError, TypeError) as exc:
-                # A malformed reply is the model's dice roll: ask once more.
+                # call_model has already retried an outage, so asking again would
+                # not help. A 200 that carried no review is the model's doing.
+                worth_asking = not isinstance(exc, httpx.HTTPError) or reason == NO_REVIEW
                 retrying = (
-                    attempt + 1 < PARSE_ATTEMPTS
+                    worth_asking
+                    and attempt + 1 < PARSE_ATTEMPTS
                     and retry_budget is not None
                     and retry_budget.take()
                 )
-                outcome = "asking again" if retrying else "did not finish"
-                print(f"Error: {agent.name} {outcome}: {exc!r}", file=sys.stderr)
-                reason = _failure_class(exc)
+                outcome = f"asking {fallback or 'again'}" if retrying else "did not finish"
+                print(f"Error: {agent.name} {outcome}: {exc!r}{detail}", file=sys.stderr)
                 if not retrying:
                     break
     return AgentRun(agent, findings, replies, reason)

@@ -340,7 +340,10 @@ def format_review_body(
             f"\n\n{judged} finding(s) not raised: already judged in `{LEDGER_FILE}` on this branch."
         )
     for served, count in sorted((fallbacks or {}).items()):
-        body += f"\n\n{count} of {agent_count} agents served by {served} (primary unavailable)."
+        body += (
+            f"\n\n{count} of {agent_count} agents served by {served} "
+            "(primary unavailable or gave no review)."
+        )
     return body + _completion(failed, agent_count)
 
 

@@ -317,3 +317,39 @@ def test_cli_enmaas_bad_base_url_exits_2(monkeypatch: pytest.MonkeyPatch, on_enm
         main()
     assert exit_info.value.code == 2
     review.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_raises_at_once(on_enmaas: None) -> None:
+    """A declined message is a refusal even when it reports a normal stop."""
+    del on_enmaas
+    refused = {"message": {"content": None, "refusal": "No."}, "finish_reason": "stop"}
+    client = AsyncMock(spec=httpx.AsyncClient)
+    client.post = AsyncMock(return_value=_reply(choices=[refused]))
+    with pytest.raises(httpx.HTTPStatusError, match="stop_reason=refusal"):
+        await enmaas.call_model(client, "s", "u", "gpt-6-luna", "k")
+    assert client.post.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_without_a_fallback_asks_the_same_model_again(on_enmaas: None) -> None:
+    """EnMaaS has no default fallback, so its one more ask goes to the same model."""
+    from gatehouse.agents import BUG_HUNTER
+    from gatehouse.review import RetryBudget, run_agent
+
+    del on_enmaas
+    refused = {"message": {"content": None}, "finish_reason": "content_filter"}
+    client = AsyncMock(spec=httpx.AsyncClient)
+    client.post = AsyncMock(side_effect=[_reply(choices=[refused]), _reply()])
+    run = await run_agent(
+        client,
+        BUG_HUNTER,
+        user_prompt="diff",
+        model="gpt-6-luna",
+        api_key="k",
+        verbose=False,
+        semaphore=asyncio.Semaphore(1),
+        retry_budget=RetryBudget(1),
+    )
+    assert run.findings == []
+    assert client.post.call_count == 2
