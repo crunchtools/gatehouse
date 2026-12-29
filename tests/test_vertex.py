@@ -119,6 +119,8 @@ async def test_request_is_anthropic_messages_with_a_bearer_token(on_vertex: Magi
     # Vertex takes the model from the URL; the current models refuse a temperature.
     assert "model" not in body
     assert "temperature" not in body
+    # Without it Opus 4.8, the fallback, reasons in the reply itself.
+    assert body["thinking"] == {"type": "adaptive"}
     assert reply.text == '[{"a": 1}]'
     assert reply.model == "claude-sonnet-5-5"
     assert not reply.fallback
