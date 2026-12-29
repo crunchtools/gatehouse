@@ -5,6 +5,12 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.37.0] - 2026-12-29
+
+### Fixed
+
+- A reviewer that answers with `null`, nothing, prose or a refusal no longer blocks the push on its own: Gatehouse logs the start of the reply and why the model stopped, then asks a fallback model before it calls the review incomplete. Vertex now has a fallback (`claude-opus-4-8`), and `GATEHOUSE_FALLBACK_MODEL` sets another for any provider. Such a reply is still never counted as a clean review.
+
 ## [0.36.0] - 2026-12-28
 
 ### Added
