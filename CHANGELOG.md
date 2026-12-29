@@ -5,6 +5,12 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.37.1] - 2026-12-29
+
+### Fixed
+
+- A long review on Vertex no longer dies with `ReadTimeout`. Gatehouse now streams Claude's reply, so the 120-second limit applies to each wait for more of it instead of the whole reply. A reply cut off part-way is retried, never read as a finished review.
+
 ## [0.37.0] - 2026-12-29
 
 ### Fixed
