@@ -177,7 +177,7 @@ EnMaaS speaks the OpenAI chat-completions API, so the reply is parsed as OpenRou
 
 The model is a runtime setting for every provider: `--model` wins, then `GATEHOUSE_MODEL` (environment or env file), then the provider's default. So switching models — including EnMaaS's whole catalogue — needs no new release.
 
-A reply that is no review — `null`, empty, prose, or a refusal — is never taken as a clean one. Gatehouse logs why the model stopped and the first 200 characters of what it said, then asks the fallback model once (logged as `fallback=yes`) before calling the review incomplete. `GATEHOUSE_FALLBACK_MODEL` (environment or env file) names that model; the defaults are `google/gemini-3.5-flash-lite` on OpenRouter and `claude-opus-4-8` on Vertex. Where there is none, an unparseable reply is asked for again of the same model. These extra calls count toward the 40-call limit.
+A reply that is no review — `null`, empty, prose, or a refusal — is never taken as a clean one. Gatehouse logs why the model stopped and the first 200 characters of what it said, then asks the fallback model once (logged as `fallback=yes`) before calling the review incomplete. `GATEHOUSE_FALLBACK_MODEL` (environment or env file) names that model; the defaults are `google/gemini-3.5-flash-lite` on OpenRouter and `claude-opus-4-8` on Vertex. Where there is none, the same model is asked again. These extra calls count toward the 40-call limit.
 
 `GATEHOUSE_MAX_CONCURRENCY` caps how many model calls run at once (default 24). Lower it for a gateway that rejects too many concurrent requests — EnMaaS, for one, can 503 above a handful; a non-positive value is a usage error and exits 2.
 

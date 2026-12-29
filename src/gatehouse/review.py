@@ -1154,12 +1154,9 @@ async def run_agent(
                 break
             except (httpx.HTTPError, ValueError, TypeError) as exc:
                 reason = _failure_class(exc)
-                # call_model has already retried an HTTP failure, so asking the
-                # same model again would not help. A 200 that carried no review
-                # is the model's doing, and another model may do better.
-                worth_asking = not isinstance(exc, httpx.HTTPError) or (
-                    bool(fallback) and reason == NO_REVIEW
-                )
+                # call_model has already retried an outage, so asking again would
+                # not help. A 200 that carried no review is the model's doing.
+                worth_asking = not isinstance(exc, httpx.HTTPError) or reason == NO_REVIEW
                 retrying = (
                     worth_asking
                     and attempt + 1 < PARSE_ATTEMPTS

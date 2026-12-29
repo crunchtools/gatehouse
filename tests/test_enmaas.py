@@ -329,3 +329,27 @@ async def test_a_refusal_raises_at_once(on_enmaas: None) -> None:
     with pytest.raises(httpx.HTTPStatusError, match="stop_reason=refusal"):
         await enmaas.call_model(client, "s", "u", "gpt-6-luna", "k")
     assert client.post.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_without_a_fallback_asks_the_same_model_again(on_enmaas: None) -> None:
+    """EnMaaS has no default fallback, so its one more ask goes to the same model."""
+    from gatehouse.agents import BUG_HUNTER
+    from gatehouse.review import RetryBudget, run_agent
+
+    del on_enmaas
+    refused = {"message": {"content": None}, "finish_reason": "content_filter"}
+    client = AsyncMock(spec=httpx.AsyncClient)
+    client.post = AsyncMock(side_effect=[_reply(choices=[refused]), _reply()])
+    run = await run_agent(
+        client,
+        BUG_HUNTER,
+        user_prompt="diff",
+        model="gpt-6-luna",
+        api_key="k",
+        verbose=False,
+        semaphore=asyncio.Semaphore(1),
+        retry_budget=RetryBudget(1),
+    )
+    assert run.findings == []
+    assert client.post.call_count == 2
