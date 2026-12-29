@@ -50,17 +50,28 @@ NO_FALLBACK_STATUSES = frozenset(
         http.HTTPStatus.FORBIDDEN,
     }
 )
+# Stop reasons that mean the model declined: Anthropic's, and the OpenAI shape's.
+REFUSALS = frozenset({"refusal", "content_filter"})
+# How much of a reply that is no review goes to the log.
+REPLY_HEAD_CHARS = 200
 _FENCE = re.compile(r"^```(?:json)?\s*|\s*```$")
 
 
 @dataclass(frozen=True)
 class Completion:
-    """One model reply: its text, the model asked for, the model that served it, and usage."""
+    """One model reply: its text, the model asked for, the model that served it, and usage.
+
+    ``stop_reason`` is why the model stopped, as the provider reports it.
+    ``fell_back`` is set when the review itself moved to the fallback model,
+    which the names alone cannot show if one is a prefix of the other.
+    """
 
     text: str
     requested: str = ""
     model: str = ""
     usage: dict[str, Any] = field(default_factory=dict)
+    stop_reason: str = ""
+    fell_back: bool = False
 
     @property
     def fallback(self) -> bool:
@@ -69,7 +80,7 @@ class Completion:
         OpenRouter may report a dated variant of the requested slug, so a
         served model that starts with the requested one is not a fallback.
         """
-        return bool(self.model) and not self.model.startswith(self.requested)
+        return self.fell_back or (bool(self.model) and not self.model.startswith(self.requested))
 
     def tokens(self) -> tuple[int, int, int, float]:
         """Return (prompt, completion, reasoning, cost); anything missing counts as 0."""
@@ -206,6 +217,45 @@ def review_text(content: Any) -> str | None:
     return _FENCE.sub("", content.strip())
 
 
+def reply_head(text: str | None) -> str:
+    """The start of a reply for the log, quoted so it stays on one line."""
+    return repr((text or "")[:REPLY_HEAD_CHARS])
+
+
+def no_review(
+    response: httpx.Response, stop_reason: str, text: str | None
+) -> httpx.HTTPStatusError:
+    """The error for a 200 that carried no review, saying what came back instead."""
+    return httpx.HTTPStatusError(
+        f"no review in 200 response: stop_reason={stop_reason or 'unknown'} "
+        f"reply={reply_head(text)}",
+        request=response.request,
+        response=response,
+    )
+
+
+def _first_choice(body: Any) -> dict[str, Any]:
+    """The body's first choice, or {} when the body is of the wrong shape."""
+    choices = body.get("choices") if isinstance(body, dict) else None
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        return {}
+    return choices[0]
+
+
+def _finish_reason(body: Any) -> str:
+    """Why the first choice stopped, or "" if the body does not say.
+
+    A message with a ``refusal`` is a refusal whatever its finish_reason:
+    OpenAI's shape reports one as a normal stop.
+    """
+    choice = _first_choice(body)
+    message = choice.get("message")
+    if isinstance(message, dict) and message.get("refusal"):
+        return "refusal"
+    reason = choice.get("finish_reason")
+    return reason if isinstance(reason, str) else ""
+
+
 def _message_text(body: Any) -> str | None:
     """Return the first choice's content, fences stripped, or None if there is none.
 
@@ -215,10 +265,7 @@ def _message_text(body: Any) -> str | None:
     """
     if not isinstance(body, dict) or "error" in body:
         return None
-    choices = body.get("choices")
-    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
-        return None
-    message = choices[0].get("message")
+    message = _first_choice(body).get("message")
     return review_text(message.get("content") if isinstance(message, dict) else None)
 
 
@@ -242,7 +289,8 @@ async def call_model(
     on transport errors (timeouts, dropped connections), with exponential
     backoff and random jitter so concurrent agents do not retry in lockstep
     (thundering herd), sleeping at most MAX_TOTAL_BACKOFF in all. Raises the
-    last error once retries are exhausted.
+    last error once retries are exhausted. A refusal raises at once: the same
+    model would only decline again.
     """
     payload: dict[str, Any] = {
         "model": model,
@@ -308,13 +356,12 @@ async def call_model(
         response.raise_for_status()
         body = response.json()
         text = _message_text(body)
+        stop_reason = _finish_reason(body)
+        if stop_reason in REFUSALS:
+            raise no_review(response, stop_reason, text)
         if text is None:
             delay = _backoff(response, attempt)
-            last_error = httpx.HTTPStatusError(
-                "no review in 200 response",
-                request=response.request,
-                response=response,
-            )
+            last_error = no_review(response, stop_reason, text)
             continue
         served = body.get("model")
         usage = body.get("usage")
@@ -323,6 +370,7 @@ async def call_model(
             requested=model,
             model=served if isinstance(served, str) else "",
             usage=usage if isinstance(usage, dict) else {},
+            stop_reason=stop_reason,
         )
 
     if last_error is not None:

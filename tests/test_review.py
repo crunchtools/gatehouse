@@ -1205,6 +1205,71 @@ async def test_run_agent_retries_unparseable_reply_once() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reply", ["null", "No issues found."])
+async def test_run_agent_asks_the_fallback_model(
+    capsys: pytest.CaptureFixture[str], reply: str
+) -> None:
+    """A null or prose reply is logged and handed over, never read as clean."""
+    from gatehouse.llm import FALLBACK_MODELS
+
+    run, model = await _run_tests_agent(reply, "[]")
+    assert run.findings == []
+    assert [call.args[3] for call in model.await_args_list] == [
+        "openai/gpt-6-luna",
+        FALLBACK_MODELS[0],
+    ]
+    assert [r.fallback for r in run.replies] == [False, True]
+    err = capsys.readouterr().err
+    assert f"stop_reason=unknown reply={reply!r}" in err
+    assert f"model={FALLBACK_MODELS[0]}" in err
+    assert "fallback=yes" in err
+
+
+@pytest.mark.asyncio
+async def test_run_agent_without_a_fallback_asks_the_same_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GATEHOUSE_FALLBACK_MODEL", "openai/gpt-6-luna")
+    run, model = await _run_tests_agent("null", "[]")
+    assert run.findings == []
+    assert {call.args[3] for call in model.await_args_list} == {"openai/gpt-6-luna"}
+    assert not any(r.fallback for r in run.replies)
+
+
+@pytest.mark.parametrize(
+    ("provider", "setting", "expected"),
+    [
+        ("", "", "google/gemini-3.5-flash-lite"),
+        ("vertex", "", "claude-opus-4-8"),
+        ("enmaas", "", ""),
+        ("enmaas", "other", "other"),
+        ("vertex", "asked", ""),
+    ],
+)
+def test_fallback_model(
+    monkeypatch: pytest.MonkeyPatch, provider: str, setting: str, expected: str
+) -> None:
+    from gatehouse.review import fallback_model
+
+    monkeypatch.setenv("GATEHOUSE_PROVIDER", provider)
+    monkeypatch.setenv("GATEHOUSE_FALLBACK_MODEL", setting)
+    assert fallback_model("asked") == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["content_filter", "refusal"])
+async def test_llm_refusal_raises_at_once(reason: str) -> None:
+    from gatehouse.llm import call_model
+
+    choice = {"message": {"content": "[]"}, "finish_reason": reason}
+    client = AsyncMock(spec=httpx.AsyncClient)
+    client.post = AsyncMock(return_value=_ok_body(choices=[choice]))
+    with pytest.raises(httpx.HTTPStatusError, match=f"stop_reason={reason}"):
+        await call_model(client, "s", "u", "openai/gpt-6-luna", "k")
+    assert client.post.call_count == 1
+
+
+@pytest.mark.asyncio
 async def test_run_agent_unparseable_twice_does_not_finish() -> None:
     run, model = await _run_tests_agent("No issues.", "Still prose.")
     assert run.findings is None

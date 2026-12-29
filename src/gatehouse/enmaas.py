@@ -27,11 +27,14 @@ import httpx
 from gatehouse.llm import (
     MAX_RETRIES,
     MAX_TOTAL_BACKOFF,
+    REFUSALS,
     REQUEST_TIMEOUT,
     Completion,
     _backoff,
+    _finish_reason,
     _message_text,
     completions_url,
+    no_review,
 )
 from gatehouse.vertex import PROVIDER_ENV
 
@@ -139,8 +142,8 @@ async def call_model(
 
     The payload carries only the model and the messages: EnMaaS refuses the
     ``provider`` routing block OpenRouter takes, and gpt-6-luna refuses any
-    temperature but its default. There is no fallback model -- EnMaaS is one
-    gateway -- so an error status that is not retryable raises at once.
+    temperature but its default. An error status that is not retryable, and a
+    refusal, raise at once.
 
     Retries on RETRYABLE_STATUSES, on a 403 the gateway judge returns when it is
     busy (a rate limit in disguise -- see _is_busy), on a 200 that carried no
@@ -184,11 +187,12 @@ async def call_model(
         response.raise_for_status()
         body = response.json()
         text = _message_text(body)
+        stop_reason = _finish_reason(body)
+        if stop_reason in REFUSALS:
+            raise no_review(response, stop_reason, text)
         if text is None:
             delay = _backoff(response, attempt)
-            last_error = httpx.HTTPStatusError(
-                "no review in 200 response", request=response.request, response=response
-            )
+            last_error = no_review(response, stop_reason, text)
             continue
         served = body.get("model")
         usage = body.get("usage")
@@ -197,6 +201,7 @@ async def call_model(
             requested=model,
             model=served if isinstance(served, str) else "",
             usage=usage if isinstance(usage, dict) else {},
+            stop_reason=stop_reason,
         )
 
     if last_error is not None:

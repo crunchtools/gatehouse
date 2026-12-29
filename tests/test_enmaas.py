@@ -317,3 +317,15 @@ def test_cli_enmaas_bad_base_url_exits_2(monkeypatch: pytest.MonkeyPatch, on_enm
         main()
     assert exit_info.value.code == 2
     review.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_raises_at_once(on_enmaas: None) -> None:
+    """A declined message is a refusal even when it reports a normal stop."""
+    del on_enmaas
+    refused = {"message": {"content": None, "refusal": "No."}, "finish_reason": "stop"}
+    client = AsyncMock(spec=httpx.AsyncClient)
+    client.post = AsyncMock(return_value=_reply(choices=[refused]))
+    with pytest.raises(httpx.HTTPStatusError, match="stop_reason=refusal"):
+        await enmaas.call_model(client, "s", "u", "gpt-6-luna", "k")
+    assert client.post.call_count == 1

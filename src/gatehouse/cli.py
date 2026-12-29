@@ -11,7 +11,7 @@ from pathlib import Path
 
 from gatehouse import enmaas, vertex
 from gatehouse.llm import DEFAULT_MODEL, llm_url
-from gatehouse.review import REQUIRED_LOW_AGENTS, run_review
+from gatehouse.review import REQUIRED_LOW_AGENTS, fallback_model, run_review
 
 ENV_FILE = Path.home() / ".config" / "mcp-env" / "gatehouse.env"
 # The model, like the provider, is a runtime setting: --model wins, then
@@ -207,6 +207,7 @@ def main() -> None:
         if vertex.enabled():
             api_key, model = "", pick_model(args.model, vertex.DEFAULT_MODEL)
             vertex.target().url(model)
+            vertex.target().url(fallback_model(model) or model)
             vertex.token().fresh()
         elif enmaas.enabled():
             api_key, model = enmaas.api_key(), pick_model(args.model, enmaas.DEFAULT_MODEL)

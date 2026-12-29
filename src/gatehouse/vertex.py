@@ -26,9 +26,11 @@ import httpx
 from gatehouse.llm import (
     MAX_RETRIES,
     MAX_TOTAL_BACKOFF,
+    REFUSALS,
     REQUEST_TIMEOUT,
     Completion,
     _backoff,
+    no_review,
     review_text,
 )
 
@@ -44,9 +46,13 @@ DEFAULT_REGION = "global"
 # than it saves. Sonnet 5 rather than 5.5 because it is the Sonnet the seats'
 # Vertex project serves: 5.5 answers 404 there. --model picks another.
 DEFAULT_MODEL = "claude-sonnet-5"
+# Asked when DEFAULT_MODEL answers with something that is no review. A different
+# tier on purpose, so it does not share the quirk, and one the seats' project
+# serves. GATEHOUSE_FALLBACK_MODEL picks another.
+FALLBACK_MODEL = "claude-opus-4-8"
 ANTHROPIC_VERSION = "vertex-2023-10-16"
-# Enough for a long findings array; a reply that hits it fails to parse and is
-# asked for again, as any malformed reply is.
+# Enough for a long findings array; a reply that hits it fails to parse and
+# goes to the fallback model, as any malformed reply does.
 MAX_TOKENS = 16000
 # Thinking is on by default on the current models and cannot be turned off;
 # medium keeps a review's cost near the OpenRouter one without starving it.
@@ -67,6 +73,7 @@ PRICES: dict[str, tuple[float, float]] = {
     "claude-sonnet-5": (2.00, 10.00),
     "claude-sonnet-5-5": (2.00, 10.00),
     "claude-haiku-5-5": (0.10, 0.50),
+    "claude-opus-4-8": (5.00, 25.00),
 }
 # They go into the URL's host and path, so nothing else is let through.
 _REGION = re.compile(r"[a-z][a-z0-9-]*")
@@ -271,9 +278,8 @@ async def call_model(
 
     Retries on RETRYABLE_STATUSES, on a 200 that carried no text, on transport
     errors and on a failed token refresh, with jittered exponential backoff,
-    sleeping at most MAX_TOTAL_BACKOFF in all. Any other error status raises
-    at once: there is no fallback model here. Raises the last error once
-    retries are exhausted.
+    sleeping at most MAX_TOTAL_BACKOFF in all. Any other error status, and a
+    refusal, raise at once. Raises the last error once retries are exhausted.
     """
     url = target().url(model)
     payload: dict[str, Any] = {
@@ -281,6 +287,9 @@ async def call_model(
         "max_tokens": MAX_TOKENS,
         "system": system_prompt,
         "messages": [{"role": "user", "content": user_prompt}],
+        # The default on Sonnet 5, but Opus 4.8 needs it said, or it reasons
+        # in the reply itself and the findings no longer parse.
+        "thinking": {"type": "adaptive"},
         "output_config": {"effort": EFFORT},
     }
     last_error: httpx.HTTPError | None = None
@@ -312,11 +321,13 @@ async def call_model(
         response.raise_for_status()
         body = response.json()
         text = _reply_text(body)
+        stop = body.get("stop_reason") if isinstance(body, dict) else None
+        stop_reason = stop if isinstance(stop, str) else ""
+        if stop_reason in REFUSALS:
+            raise no_review(response, stop_reason, text)
         if text is None:
             delay = _backoff(response, attempt)
-            last_error = httpx.HTTPStatusError(
-                "no review in 200 response", request=response.request, response=response
-            )
+            last_error = no_review(response, stop_reason, text)
             continue
         served = body.get("model")
         return Completion(
@@ -324,6 +335,7 @@ async def call_model(
             requested=model,
             model=served if isinstance(served, str) else "",
             usage=_usage(model, body.get("usage")),
+            stop_reason=stop_reason,
         )
 
     if last_error is not None:
