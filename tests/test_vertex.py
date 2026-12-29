@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import google.auth.exceptions
@@ -15,6 +15,9 @@ import pytest
 from gatehouse import vertex
 from gatehouse.cli import main
 from gatehouse.llm import MAX_RETRIES
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 # What the mocked credentials hand out; it must never reach a message.
 STAND_IN = "ya29.stand-in"
@@ -564,6 +567,23 @@ async def test_a_unicode_line_separator_does_not_split_an_event(on_vertex: Magic
     server = _Vertex(_reply(text))
     reply = await vertex.call_model(server.client, "s", "u", "claude-sonnet-5")
     assert reply.text == text
+
+
+@pytest.mark.asyncio
+async def test_events_split_anywhere_are_put_back_together(on_vertex: MagicMock) -> None:
+    """One byte a chunk cuts inside `data:`, the JSON and a multi-byte character."""
+    del on_vertex
+    text = '["naïve ✓"]'
+
+    async def bytewise() -> AsyncIterator[bytes]:
+        for byte in _reply(text).content:
+            yield bytes([byte])
+
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, content=bytewise()))
+    async with httpx.AsyncClient(transport=transport) as client:
+        reply = await vertex.call_model(client, "s", "u", "claude-sonnet-5")
+    assert reply.text == text
+    assert reply.tokens()[:2] == (1000, 200)
 
 
 # The slow server's numbers, in seconds: every gap is well inside the read
