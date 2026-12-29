@@ -12,9 +12,11 @@ endpoint, and nothing is written to disk.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import threading
+from contextlib import aclosing
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -35,7 +37,7 @@ from gatehouse.llm import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import AsyncGenerator, Mapping
 
 PROVIDER_ENV = "GATEHOUSE_PROVIDER"
 PROJECT_ENV = "ANTHROPIC_VERTEX_PROJECT_ID"
@@ -104,7 +106,7 @@ class Target:
     region: str
 
     def url(self, model: str) -> str:
-        """The rawPredict URL for model; `global` has no region in its host."""
+        """The streamRawPredict URL for model; `global` has no region in its host."""
         if not _MODEL.fullmatch(model):
             raise ValueError(f"not a Vertex model id: {model!r}")
         host = (
@@ -114,7 +116,7 @@ class Target:
         )
         return (
             f"https://{host}/v1/projects/{self.project}/locations/{self.region}"
-            f"/publishers/anthropic/models/{model}:rawPredict"
+            f"/publishers/anthropic/models/{model}:streamRawPredict"
         )
 
 
@@ -268,6 +270,62 @@ def _usage(model: str, usage: Any) -> dict[str, Any]:
     }
 
 
+def _object(value: Any) -> dict[str, Any]:
+    """value if it is a JSON object, else {}."""
+    return value if isinstance(value, dict) else {}
+
+
+async def _events(response: httpx.Response) -> AsyncGenerator[dict[str, Any]]:
+    """The JSON object on each `data:` line of a server-sent event stream.
+
+    Splits the bytes itself: httpx's aiter_lines also breaks at U+2028 and
+    other characters that JSON allows unescaped inside a string.
+    """
+    pending = b""
+    async for chunk in response.aiter_bytes():
+        *lines, pending = (pending + chunk).split(b"\n")
+        for line in lines:
+            if line.startswith(b"data:"):
+                try:
+                    yield _object(json.loads(line.removeprefix(b"data:")))
+                except ValueError:
+                    raise httpx.RemoteProtocolError("Vertex sent a malformed event") from None
+
+
+async def _read_message(response: httpx.Response) -> dict[str, Any]:
+    """The streamed reply, put back together as the message rawPredict would return.
+
+    Only its text blocks are kept. Raises httpx.RemoteProtocolError, retried
+    like a dropped connection, for an error event or a stream that ends before
+    message_stop: half a review must not pass for a whole one.
+    """
+    message: dict[str, Any] = {}
+    usage: dict[str, Any] = {}
+    text: list[Any] = []
+    async with aclosing(_events(response)) as events:
+        async for event in events:
+            kind = event.get("type")
+            delta = _object(event.get("delta"))
+            if kind == "message_start":
+                message = _object(event.get("message"))
+                usage.update(_object(message.get("usage")))
+            elif kind == "content_block_start":
+                text.append(_object(event.get("content_block")))
+            elif kind == "content_block_delta" and delta.get("type") == "text_delta":
+                text.append({"type": "text", "text": delta.get("text")})
+            elif kind == "message_delta":
+                message = {**message, **delta}
+                # Cumulative counts, so they replace the ones message_start gave.
+                counts = _object(event.get("usage"))
+                usage.update({key: count for key, count in counts.items() if count is not None})
+            elif kind == "message_stop":
+                return {**message, "content": text, "usage": usage}
+            elif kind == "error":
+                reason = _object(event.get("error")).get("type")
+                raise httpx.RemoteProtocolError(f"Vertex ended the stream: {reason}")
+    raise httpx.RemoteProtocolError("Vertex's stream ended before message_stop")
+
+
 async def call_model(
     client: httpx.AsyncClient,
     system_prompt: str,
@@ -275,6 +333,10 @@ async def call_model(
     model: str,
 ) -> Completion:
     """Call Claude on Vertex and return the reply, retrying as llm.call_model does.
+
+    The reply is streamed, so REQUEST_TIMEOUT bounds the wait for each event
+    and not the whole reply: a long review of a large diff takes minutes.
+    Vertex keeps sending events while the model thinks.
 
     Retries on RETRYABLE_STATUSES, on a 200 that carried no text, on transport
     errors and on a failed token refresh, with jittered exponential backoff,
@@ -285,6 +347,7 @@ async def call_model(
     payload: dict[str, Any] = {
         "anthropic_version": ANTHROPIC_VERSION,
         "max_tokens": MAX_TOKENS,
+        "stream": True,
         "system": system_prompt,
         "messages": [{"role": "user", "content": user_prompt}],
         # The default on Sonnet 5, but Opus 4.8 needs it said, or it reasons
@@ -302,26 +365,27 @@ async def call_model(
             slept += delay
         try:
             bearer = await token().get()
-            response = await client.post(
+            async with client.stream(
+                "POST",
                 url,
                 headers={"Authorization": f"Bearer {bearer}"},
                 json=payload,
                 timeout=REQUEST_TIMEOUT,
-            )
+            ) as response:
+                if response.status_code in RETRYABLE_STATUSES:
+                    delay = _backoff(response, attempt)
+                    last_error = httpx.HTTPStatusError(
+                        f"{response.status_code}", request=response.request, response=response
+                    )
+                    continue
+                response.raise_for_status()
+                body = await _read_message(response)
         except httpx.TransportError as exc:
             last_error = exc
             delay = _backoff(None, attempt)
             continue
-        if response.status_code in RETRYABLE_STATUSES:
-            delay = _backoff(response, attempt)
-            last_error = httpx.HTTPStatusError(
-                f"{response.status_code}", request=response.request, response=response
-            )
-            continue
-        response.raise_for_status()
-        body = response.json()
         text = _reply_text(body)
-        stop = body.get("stop_reason") if isinstance(body, dict) else None
+        stop = body.get("stop_reason")
         stop_reason = stop if isinstance(stop, str) else ""
         if stop_reason in REFUSALS:
             raise no_review(response, stop_reason, text)

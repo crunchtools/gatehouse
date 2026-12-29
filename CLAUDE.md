@@ -27,7 +27,7 @@ gatehouse --samples 1               # single-sample review (pre-0.21.0 behaviour
 - `src/gatehouse/ledger.py` -- `gatehouse-findings.toml`: judged findings, containment matching, staleness, pasteable entries
 - `src/gatehouse/diffview.py` -- unified diff to BEFORE/AFTER view for agents
 - `src/gatehouse/llm.py` -- httpx async OpenRouter client (Luna default, Flash Lite fallback, ZDR-only); returns a `Completion` with serving model and usage
-- `src/gatehouse/vertex.py` -- Claude on Vertex AI (`GATEHOUSE_PROVIDER=vertex`): Messages format over httpx, ADC tokens refreshed in a thread
+- `src/gatehouse/vertex.py` -- Claude on Vertex AI (`GATEHOUSE_PROVIDER=vertex`): Messages format streamed over httpx, ADC tokens refreshed in a thread
 - `src/gatehouse/enmaas.py` -- EnMaaS, Red Hat's AI gateway (`GATEHOUSE_PROVIDER=enmaas`): OpenAI chat-completions over httpx, Luna 6 default, key read from a file
 - `src/gatehouse/github.py` -- PR review posting, answered threads, last reviewed commit and compare diff for `--incremental`
 - `src/gatehouse/review.py` -- orchestration and exit code logic

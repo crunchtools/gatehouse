@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -35,26 +36,79 @@ def on_vertex(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     return credentials
 
 
-def _reply(text: str = "[]", status: int = 200, **extra: Any) -> httpx.Response:
-    body = {
-        "type": "message",
-        "model": "claude-sonnet-5-5",
-        "content": [{"type": "thinking", "thinking": ""}, {"type": "text", "text": text}],
-        "usage": {"input_tokens": 1000, "output_tokens": 200},
-        **extra,
-    }
-    return httpx.Response(status, json=body, request=httpx.Request("POST", "https://x"))
+def _sse(*events: dict[str, Any]) -> bytes:
+    """Server-sent events as Vertex writes them."""
+    return b"".join(
+        f"event: {event['type']}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n".encode()
+        for event in events
+    )
+
+
+def _text(text: str) -> dict[str, Any]:
+    delta = {"type": "text_delta", "text": text}
+    return {"type": "content_block_delta", "index": 1, "delta": delta}
+
+
+def _start(model: str = "claude-sonnet-5-5") -> dict[str, Any]:
+    usage = {"input_tokens": 1000, "output_tokens": 1}
+    message = {"type": "message", "model": model, "content": [], "usage": usage}
+    return {"type": "message_start", "message": message}
+
+
+def _stop(stop_reason: str = "end_turn") -> tuple[dict[str, Any], dict[str, Any]]:
+    return (
+        {
+            "type": "message_delta",
+            "delta": {"stop_reason": stop_reason},
+            "usage": {"input_tokens": None, "output_tokens": 200},
+        },
+        {"type": "message_stop"},
+    )
+
+
+def _reply(
+    text: str = "[]", model: str = "claude-sonnet-5-5", stop_reason: str = "end_turn"
+) -> httpx.Response:
+    """A whole streamed reply, its text split across two deltas."""
+    thinking = {"type": "thinking_delta", "thinking": ""}
+    events = (
+        _start(model),
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking"}},
+        {"type": "content_block_delta", "index": 0, "delta": thinking},
+        {"type": "ping"},
+        {"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}},
+        _text(text[:1]),
+        _text(text[1:]),
+        *_stop(stop_reason),
+    )
+    return httpx.Response(200, content=_sse(*events))
+
+
+class _Vertex:
+    """A client whose requests are recorded and answered in turn, the last answer repeating."""
+
+    def __init__(self, *answers: httpx.Response | Exception) -> None:
+        self.answers = answers
+        self.requests: list[httpx.Request] = []
+        self.client = httpx.AsyncClient(transport=httpx.MockTransport(self._answer))
+
+    def _answer(self, request: httpx.Request) -> httpx.Response:
+        answer = self.answers[min(len(self.requests), len(self.answers) - 1)]
+        self.requests.append(request)
+        if isinstance(answer, Exception):
+            raise answer
+        return httpx.Response(answer.status_code, content=answer.content)
 
 
 def _status(code: int) -> httpx.Response:
-    return httpx.Response(code, request=httpx.Request("POST", "https://x"))
+    return httpx.Response(code)
 
 
 def test_global_url_has_no_region_in_its_host() -> None:
     url = vertex.Target("p-1", "global").url("claude-sonnet-5-5")
     assert url == (
         "https://aiplatform.googleapis.com/v1/projects/p-1/locations/global"
-        "/publishers/anthropic/models/claude-sonnet-5-5:rawPredict"
+        "/publishers/anthropic/models/claude-sonnet-5-5:streamRawPredict"
     )
 
 
@@ -104,15 +158,15 @@ def test_unknown_provider_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.asyncio
 async def test_request_is_anthropic_messages_with_a_bearer_token(on_vertex: MagicMock) -> None:
     del on_vertex
-    client = AsyncMock(spec=httpx.AsyncClient)
-    client.post = AsyncMock(return_value=_reply('```json\n[{"a": 1}]\n```'))
+    server = _Vertex(_reply('```json\n[{"a": 1}]\n```'))
 
-    reply = await vertex.call_model(client, "sys", "diff", "claude-sonnet-5-5")
+    reply = await vertex.call_model(server.client, "sys", "diff", "claude-sonnet-5-5")
 
-    args, kwargs = client.post.call_args
-    assert args[0].endswith("/models/claude-sonnet-5-5:rawPredict")
-    assert kwargs["headers"] == {"Authorization": f"Bearer {STAND_IN}"}
-    body = kwargs["json"]
+    (request,) = server.requests
+    assert request.url.path.endswith("/models/claude-sonnet-5-5:streamRawPredict")
+    assert request.headers["Authorization"] == f"Bearer {STAND_IN}"
+    body = json.loads(request.content)
+    assert body["stream"] is True
     assert body["anthropic_version"] == "vertex-2023-10-16"
     assert body["system"] == "sys"
     assert body["messages"] == [{"role": "user", "content": "diff"}]
@@ -130,42 +184,38 @@ async def test_request_is_anthropic_messages_with_a_bearer_token(on_vertex: Magi
 @pytest.mark.asyncio
 async def test_overloaded_is_retried(on_vertex: MagicMock) -> None:
     del on_vertex
-    client = AsyncMock(spec=httpx.AsyncClient)
-    client.post = AsyncMock(side_effect=[_status(529), _reply()])
+    server = _Vertex(_status(529), _reply())
     with patch("asyncio.sleep", new_callable=AsyncMock):
-        reply = await vertex.call_model(client, "s", "u", "claude-sonnet-5-5")
+        reply = await vertex.call_model(server.client, "s", "u", "claude-sonnet-5-5")
     assert reply.text == "[]"
-    assert client.post.call_count == 2
+    assert len(server.requests) == 2
 
 
 @pytest.mark.asyncio
 async def test_a_reply_with_no_text_is_retried(on_vertex: MagicMock) -> None:
     del on_vertex
-    client = AsyncMock(spec=httpx.AsyncClient)
-    client.post = AsyncMock(side_effect=[_reply("", stop_reason="end_turn"), _reply()])
+    server = _Vertex(_reply("", stop_reason="end_turn"), _reply())
     with patch("asyncio.sleep", new_callable=AsyncMock):
-        reply = await vertex.call_model(client, "s", "u", "claude-sonnet-5-5")
+        reply = await vertex.call_model(server.client, "s", "u", "claude-sonnet-5-5")
     assert reply.text == "[]"
 
 
 @pytest.mark.asyncio
 async def test_a_client_error_raises_at_once(on_vertex: MagicMock) -> None:
     del on_vertex
-    client = AsyncMock(spec=httpx.AsyncClient)
-    client.post = AsyncMock(return_value=_status(400))
+    server = _Vertex(_status(400))
     with pytest.raises(httpx.HTTPStatusError):
-        await vertex.call_model(client, "s", "u", "claude-sonnet-5-5")
-    assert client.post.call_count == 1
+        await vertex.call_model(server.client, "s", "u", "claude-sonnet-5-5")
+    assert len(server.requests) == 1
 
 
 @pytest.mark.asyncio
 async def test_rate_limits_raise_after_max_retries(on_vertex: MagicMock) -> None:
     del on_vertex
-    client = AsyncMock(spec=httpx.AsyncClient)
-    client.post = AsyncMock(return_value=_status(429))
+    server = _Vertex(_status(429))
     with patch("asyncio.sleep", new_callable=AsyncMock), pytest.raises(httpx.HTTPStatusError):
-        await vertex.call_model(client, "s", "u", "claude-sonnet-5-5")
-    assert client.post.call_count == MAX_RETRIES
+        await vertex.call_model(server.client, "s", "u", "claude-sonnet-5-5")
+    assert len(server.requests) == MAX_RETRIES
 
 
 @pytest.mark.asyncio
@@ -186,15 +236,15 @@ async def test_a_stale_token_is_refreshed_once_and_reused(on_vertex: MagicMock) 
 async def test_a_failed_refresh_is_retryable_and_quotes_nothing(on_vertex: MagicMock) -> None:
     on_vertex.valid = False
     on_vertex.refresh.side_effect = google.auth.exceptions.RefreshError(f"bad {STAND_IN}")
-    client = AsyncMock(spec=httpx.AsyncClient)
+    server = _Vertex(_reply())
     with (
         patch("asyncio.sleep", new_callable=AsyncMock),
         pytest.raises(httpx.TransportError) as caught,
     ):
-        await vertex.call_model(client, "s", "u", "claude-sonnet-5-5")
+        await vertex.call_model(server.client, "s", "u", "claude-sonnet-5-5")
     assert STAND_IN not in str(caught.value)
     assert caught.value.__cause__ is None
-    client.post.assert_not_called()
+    assert server.requests == []
 
 
 def test_token_transport_adapts_httpx() -> None:
@@ -328,12 +378,11 @@ async def test_agents_call_vertex_when_it_is_selected(on_vertex: MagicMock) -> N
 @pytest.mark.asyncio
 async def test_a_dropped_connection_is_retried(on_vertex: MagicMock) -> None:
     del on_vertex
-    client = AsyncMock(spec=httpx.AsyncClient)
-    client.post = AsyncMock(side_effect=[httpx.ReadTimeout("slow"), _reply()])
+    server = _Vertex(httpx.ReadTimeout("slow"), _reply())
     with patch("asyncio.sleep", new_callable=AsyncMock):
-        reply = await vertex.call_model(client, "s", "u", "claude-sonnet-5-5")
+        reply = await vertex.call_model(server.client, "s", "u", "claude-sonnet-5-5")
     assert reply.text == "[]"
-    assert client.post.call_count == 2
+    assert len(server.requests) == 2
 
 
 def test_usage_counts_cached_input_and_ignores_what_is_not_a_count() -> None:
@@ -384,14 +433,13 @@ def test_text_blocks_are_joined_around_thinking() -> None:
 async def test_a_refusal_raises_at_once_and_says_so(on_vertex: MagicMock) -> None:
     """Even one that also said "[]": a declined review is not a clean one."""
     del on_vertex
-    client = AsyncMock(spec=httpx.AsyncClient)
-    client.post = AsyncMock(return_value=_reply("[]", stop_reason="refusal"))
+    server = _Vertex(_reply("[]", stop_reason="refusal"))
     with pytest.raises(httpx.HTTPStatusError, match="stop_reason=refusal"):
-        await vertex.call_model(client, "s", "u", "claude-sonnet-5")
-    assert client.post.call_count == 1
+        await vertex.call_model(server.client, "s", "u", "claude-sonnet-5")
+    assert len(server.requests) == 1
 
 
-async def _review(client: AsyncMock) -> Any:
+async def _review(client: httpx.AsyncClient) -> Any:
     """One Constitution sample on Vertex's default model, over a mocked HTTP client."""
     from gatehouse.agents import CONSTITUTION
     from gatehouse.review import RetryBudget, run_agent
@@ -425,13 +473,16 @@ async def test_no_review_goes_to_the_fallback_model(
     """The bad reply's head and stop reason are logged, and Opus finishes the review."""
     del on_vertex
 
-    async def post(url: str, **_kwargs: Any) -> httpx.Response:
-        if vertex.FALLBACK_MODEL in url:
-            return _reply(model=vertex.FALLBACK_MODEL, stop_reason="end_turn")
-        return _reply(text, model=vertex.DEFAULT_MODEL, stop_reason=stop_reason)
+    replies = {
+        vertex.DEFAULT_MODEL: {"text": text, "stop_reason": stop_reason},
+        vertex.FALLBACK_MODEL: {},
+    }
 
-    client = AsyncMock(spec=httpx.AsyncClient)
-    client.post = AsyncMock(side_effect=post)
+    def answer(request: httpx.Request) -> httpx.Response:
+        model = request.url.path.rpartition("/")[2].partition(":")[0]
+        return _reply(model=model, **replies[model])
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
     run = await _review(client)
 
     assert run.findings == []
@@ -449,12 +500,11 @@ async def test_no_review_from_either_model_is_unfinished(
     on_vertex: MagicMock, text: str, stop_reason: str
 ) -> None:
     del on_vertex
-    client = AsyncMock(spec=httpx.AsyncClient)
-    client.post = AsyncMock(return_value=_reply(text, stop_reason=stop_reason))
-    run = await _review(client)
+    server = _Vertex(_reply(text, stop_reason=stop_reason))
+    run = await _review(server.client)
     assert run.findings is None
     assert run.reason is not None
-    assert client.post.call_count == 2
+    assert len(server.requests) == 2
 
 
 def test_cli_bad_fallback_model_exits_2(
@@ -470,3 +520,123 @@ def test_cli_bad_fallback_model_exits_2(
         main()
     assert exit_info.value.code == 2
     review.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("events", "reason"),
+    [
+        ((_start(), _text("[]")), "before message_stop"),
+        ((_start(), _text("[]"), {"type": "error", "error": {"type": "overloaded_error"}}), "over"),
+    ],
+)
+async def test_a_stream_cut_short_is_retried_never_taken_as_a_review(
+    on_vertex: MagicMock, events: tuple[dict[str, Any], ...], reason: str
+) -> None:
+    """The "[]" that did arrive would otherwise read as a clean review."""
+    del on_vertex
+    cut = httpx.Response(200, content=_sse(*events))
+    with patch("asyncio.sleep", new_callable=AsyncMock):
+        server = _Vertex(cut, _reply("[1]"))
+        reply = await vertex.call_model(server.client, "s", "u", "claude-sonnet-5")
+        assert reply.text == "[1]"
+
+        server = _Vertex(cut)
+        with pytest.raises(httpx.RemoteProtocolError, match=reason):
+            await vertex.call_model(server.client, "s", "u", "claude-sonnet-5")
+        assert len(server.requests) == MAX_RETRIES
+
+
+@pytest.mark.asyncio
+async def test_a_malformed_event_is_retried(on_vertex: MagicMock) -> None:
+    del on_vertex
+    server = _Vertex(httpx.Response(200, content=b"data: {oops\n\n"), _reply())
+    with patch("asyncio.sleep", new_callable=AsyncMock):
+        reply = await vertex.call_model(server.client, "s", "u", "claude-sonnet-5")
+    assert reply.text == "[]"
+    assert len(server.requests) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_unicode_line_separator_does_not_split_an_event(on_vertex: MagicMock) -> None:
+    del on_vertex
+    text = '["a\u2028b\x85c"]'
+    server = _Vertex(_reply(text))
+    reply = await vertex.call_model(server.client, "s", "u", "claude-sonnet-5")
+    assert reply.text == text
+
+
+# The slow server's numbers, in seconds: every gap is well inside the read
+# timeout, and the whole reply well outside it.
+READ_TIMEOUT = 1.0
+EVENT_GAP = 0.15
+SLOW_EVENTS = 12
+
+
+async def _call_slow_server(monkeypatch: pytest.MonkeyPatch, *, stall: bool) -> tuple[Any, int]:
+    """Call a real HTTP server that takes longer than the read timeout to finish its reply.
+
+    It sends an event every EVENT_GAP. With stall it sends nothing after the
+    first, and to a request that did not ask for a stream it sends nothing at
+    all: Vertex holds such a reply back until the whole of it is written.
+    Returns the reply, or the error it ended in, and how many requests came.
+    """
+    requests = 0
+
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        nonlocal requests
+        requests += 1
+        head = await reader.readuntil(b"\r\n\r\n")
+        length = next(
+            int(line.split(b":")[1])
+            for line in head.splitlines()
+            if line.lower().startswith(b"content-length:")
+        )
+        streaming = json.loads(await reader.readexactly(length)).get("stream", False)
+        if streaming:
+            writer.write(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" + _sse(_start()))
+            await writer.drain()
+        if stall or not streaming:
+            await reader.read()  # returns once the client gives up
+        else:
+            for number in range(SLOW_EVENTS):
+                await asyncio.sleep(EVENT_GAP)
+                writer.write(_sse(_text(f"{number} ")))
+                await writer.drain()
+            writer.write(_sse(*_stop()))
+        writer.close()
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    monkeypatch.setattr(vertex.Target, "url", lambda *_: f"http://127.0.0.1:{port}/")
+    monkeypatch.setattr(vertex, "REQUEST_TIMEOUT", READ_TIMEOUT)
+    monkeypatch.setattr(vertex, "MAX_RETRIES", 2)
+    monkeypatch.setattr(vertex, "MAX_TOTAL_BACKOFF", 0.0)
+    async with server, httpx.AsyncClient(trust_env=False) as client:
+        try:
+            outcome: Any = await vertex.call_model(client, "s", "u", "claude-sonnet-5")
+        except httpx.HTTPError as exc:
+            outcome = exc
+    return outcome, requests
+
+
+@pytest.mark.asyncio
+async def test_a_reply_slower_than_the_read_timeout_finishes(
+    on_vertex: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    del on_vertex
+    assert EVENT_GAP * SLOW_EVENTS > READ_TIMEOUT
+    reply, requests = await _call_slow_server(monkeypatch, stall=False)
+    assert reply.text.split() == [str(number) for number in range(SLOW_EVENTS)]
+    assert reply.tokens()[:2] == (1000, 200)
+    assert requests == 1
+
+
+@pytest.mark.asyncio
+async def test_a_stalled_reply_still_times_out(
+    on_vertex: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    del on_vertex
+    outcome, requests = await _call_slow_server(monkeypatch, stall=True)
+    assert isinstance(outcome, httpx.ReadTimeout)
+    assert requests == 2
