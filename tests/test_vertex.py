@@ -13,8 +13,10 @@ import httpx
 import pytest
 
 from gatehouse import vertex
+from gatehouse.chunks import PART_BYTES
 from gatehouse.cli import main
 from gatehouse.llm import MAX_RETRIES
+from gatehouse.review import run_review
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -660,3 +662,58 @@ async def test_a_stalled_reply_still_times_out(
     outcome, requests = await _call_slow_server(monkeypatch, stall=True)
     assert isinstance(outcome, httpx.ReadTimeout)
     assert requests == 2
+
+
+# What the Bug Hunter spent on a prompt this size before its findings were out.
+LONG_REPLY_TOKENS = 20_000
+
+
+@pytest.mark.asyncio
+async def test_a_65k_token_diff_is_reviewed(
+    on_vertex: MagicMock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The largest diff sent whole, answered at length and with prose first, finishes."""
+    del on_vertex
+    planted = "    return items[len(items)]  # planted"
+    lines = [f"    value_{n} = compute({n}, retries=3)" for n in range(2800)]
+    body = "".join(f"+{line}\n" for line in ["def last(items):", *lines, planted])
+    diff = (
+        "diff --git a/src/last.py b/src/last.py\nnew file mode 100644\n--- /dev/null\n"
+        f"+++ b/src/last.py\n@@ -0,0 +1,{len(lines) + 2} @@\n{body}"
+    )
+    assert 0.9 * PART_BYTES < len(diff.encode()) <= PART_BYTES
+    finding = {
+        "file": "src/last.py",
+        "lineStart": len(lines) + 2,
+        "lineEnd": len(lines) + 2,
+        "severity": "high",
+        "category": "bug",
+        "description": "index past the end",
+        "suggestion": "use -1",
+        "evidence": planted,
+        "confidence": 95,
+    }
+    review = f"Based on my review, one plausible concern:\n\n```json\n{json.dumps([finding])}\n```"
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        room = json.loads(request.content)["max_tokens"] >= LONG_REPLY_TOKENS
+        text, stop_reason = (review, "end_turn") if room else (review[:80], "max_tokens")
+        return _reply(text, vertex.DEFAULT_MODEL, stop_reason)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    with (
+        patch("gatehouse.review.fetch_answered_threads", return_value=[]),
+        patch("gatehouse.review.get_file_listing", return_value="src/last.py"),
+        patch("gatehouse.review.load_styleguide", return_value=None),
+        patch("gatehouse.review.load_constitution", return_value=None),
+        patch("gatehouse.review.httpx.AsyncClient", return_value=client),
+    ):
+        exit_code = await run_review(
+            stdin_diff=diff, agent_slugs=["bugs"], model=vertex.DEFAULT_MODEL
+        )
+
+    out = capsys.readouterr()
+    assert "Review incomplete" not in out.err
+    assert "index past the end" in out.out
+    assert exit_code == 1  # it finished, and the bug it found blocks
+    assert "fallback=yes" not in out.err

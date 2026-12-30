@@ -53,9 +53,11 @@ DEFAULT_MODEL = "claude-sonnet-5"
 # serves. GATEHOUSE_FALLBACK_MODEL picks another.
 FALLBACK_MODEL = "claude-opus-4-8"
 ANTHROPIC_VERSION = "vertex-2023-10-16"
-# Enough for a long findings array; a reply that hits it fails to parse and
-# goes to the fallback model, as any malformed reply does.
-MAX_TOKENS = 16000
+# Thinking counts against it: 16,000 ran out before the findings on a prompt of
+# about 65k tokens. The current models allow 128,000 and only what is written is
+# billed. A reply that still hits it fails to parse and goes to the fallback
+# model, as any malformed reply does.
+MAX_TOKENS = 64_000
 # Thinking is on by default on the current models and cannot be turned off;
 # medium keeps a review's cost near the OpenRouter one without starving it.
 EFFORT = "medium"
