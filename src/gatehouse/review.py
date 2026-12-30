@@ -117,6 +117,16 @@ RETRY_RESERVE = 5
 FALLBACK_MODEL_ENV = "GATEHOUSE_FALLBACK_MODEL"
 # The failure class of a 200 that carried no review: empty, or a refusal.
 NO_REVIEW = "no review in the reply"
+# Where a reply that opens with prose keeps its findings: in ```json blocks, or
+# else in the first array of objects, empty array or {"findings": ...} that
+# starts a line. A block ends at a fence on its own line, which JSON cannot hold
+# inside a string, or with the reply: review_text strips a final fence.
+_JSON_BLOCK = re.compile(
+    r"```json\b(.*?)(?:^[ \t]*```|\Z)", re.DOTALL | re.IGNORECASE | re.MULTILINE
+)
+_BARE_FINDINGS = re.compile(r"^[ \t]*(?=\[\s*[{\]]|\{\s*\"findings\")", re.MULTILINE)
+# Without these a finding cannot be judged, and would be dropped as unconfident.
+_JUDGED_FIELDS = frozenset({"severity", "confidence"})
 # Stray quotes escaped per reply before giving up on repairing it.
 MAX_QUOTE_REPAIRS = 50
 # What the decoder says when a string ended at a quote that should have been
@@ -405,28 +415,73 @@ def _has_blocking_findings(
 
 
 def _parse_findings(response_text: str) -> list[dict[str, Any]]:
-    """Return the confident findings in a model reply.
+    """Return the confident findings in a model reply, which may open with prose.
 
     Raises ValueError (JSONDecodeError included) or TypeError when the reply
     is not a list of finding objects: that is an unfinished review, not a
     clean one.
     """
-    findings_raw: list[Any] = []
-    for value in _json_values(response_text):
+    try:
+        values, _ = _json_values(response_text)
+        findings = _as_findings(values)
+    except json.JSONDecodeError:
+        # A reply that starts as JSON and breaks off is damaged, not prose.
+        if response_text.lstrip().startswith(("[", "{")):
+            raise
+        findings = _findings_after_prose(response_text)
+    return [f for f in findings if f.get("confidence", 0) >= CONFIDENCE_THRESHOLD]
+
+
+def _as_findings(values: list[Any]) -> list[dict[str, Any]]:
+    """The finding objects in a reply's JSON values, or TypeError if they are anything else."""
+    findings: list[dict[str, Any]] = []
+    for value in values:
         # Some models wrap the array: {"findings": [...]}.
         found = value.get("findings") if isinstance(value, dict) else value
         if not isinstance(found, list) or not all(isinstance(f, dict) for f in found):
             raise TypeError(f"reply is {type(found).__name__}, not a list of findings")
-        findings_raw.extend(found)
-    return [f for f in findings_raw if f.get("confidence", 0) >= CONFIDENCE_THRESHOLD]
+        findings.extend(found)
+    return findings
 
 
-def _json_values(text: str) -> list[Any]:
-    """Every JSON value at the start of ``text``, back to back.
+def _findings_after_prose(text: str) -> list[dict[str, Any]]:
+    """The findings in a reply that opens with prose, from every ```json block in it.
+
+    With no such block, from the first array that starts a line. Prose can also
+    quote JSON out of the diff, and reading that as the answer would pass an
+    unfinished review as clean. So every block must be whole, every object must
+    look like a finding, and an empty answer must be the last thing said.
+    Raises ValueError or TypeError otherwise, and the model is asked again.
+    """
+    findings: list[dict[str, Any]] = []
+    after = ""
+    blocks = list(_JSON_BLOCK.finditer(text))
+    for block in blocks:
+        values, rest = _json_values(block.group(1))
+        if rest:
+            raise ValueError("reply has a json block that is not all JSON")
+        findings.extend(_as_findings(values))
+        after = text[block.end() :].strip()
+    if not blocks:
+        bare = _BARE_FINDINGS.search(text)
+        if bare is None:
+            raise json.JSONDecodeError("No findings in the prose", text, 0)
+        values, after = _json_values(text[bare.end() :])
+        findings = _as_findings(values)
+    for finding in findings:
+        if not _JUDGED_FIELDS <= finding.keys() <= FINDING_FIELDS:
+            raise ValueError(f"reply quotes JSON that is not a finding: {sorted(finding)}")
+    if not findings and after:
+        raise ValueError("reply goes on after an empty array")
+    return findings
+
+
+def _json_values(text: str) -> tuple[list[Any], str]:
+    """Every JSON value at the start of ``text``, back to back, and the text after them.
 
     Some models (GLM-5.3) emit a second array, or prose, after the first
     array. Consecutive JSON values are all kept so no findings are dropped;
-    trailing non-JSON text is ignored. Raises JSONDecodeError when the text
+    trailing non-JSON text is left to the caller. Raises JSONDecodeError when the text
     does not start with JSON at all, and ValueError when an object repeats a
     key: quoted code can close a string and add a second "confidence", and
     the last one would win.
@@ -449,7 +504,7 @@ def _json_values(text: str) -> list[Any]:
         pos += len(text[pos:]) - len(text[pos:].lstrip())
     if not values:
         raise json.JSONDecodeError("Expecting value", text, pos)
-    return values
+    return values, text[pos:]
 
 
 def _escape_stray_quotes(text: str, pos: int) -> str | None:
@@ -1133,7 +1188,7 @@ async def run_agent(
 
     Findings are None, and the reason a failure class (see _failure_class),
     only when the agent did not finish. A reply that is no review (null,
-    empty, prose, a refusal) is never taken as clean: its head and stop reason
+    empty, only prose, a refusal) is never taken as clean: its head and stop reason
     are logged, and the fallback model is asked once, or the same model where
     there is none, if retry_budget has a call to spare. When the reply was not
     JSON, the second request says so (JSON_REMINDER). Logs the serving model
