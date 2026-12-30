@@ -9,13 +9,13 @@ from unittest.mock import patch
 
 import pytest
 
-from gatehouse.agents import BUG_HUNTER
+from gatehouse.agents import ALL_AGENTS, BUG_HUNTER
 from gatehouse.chunks import part_note, split_diff
-from gatehouse.config import MAX_TOTAL_CALLS
+from gatehouse.config import MAX_TOTAL_CALLS, ConsensusConfig
 from gatehouse.diffview import render_diff_view, right_side_lines
 from gatehouse.ignore import diff_paths
 from gatehouse.llm import Completion
-from gatehouse.review import run_review
+from gatehouse.review import RETRY_RESERVE, _split_prompts, run_review
 
 
 def _new_file(path: str, lines: int) -> str:
@@ -180,3 +180,24 @@ def test_diff_paths_survive_the_split() -> None:
     diff = _six_thousand_lines()
     parts = split_diff(diff, 6)
     assert set().union(*map(diff_paths, parts)) == diff_paths(diff)
+
+
+@pytest.mark.parametrize(
+    ("samples", "most_parts"),
+    [(1, 28), (3, 4), (4, 1), (5, 1)],
+    ids=["plenty", "a few", "less than a sample", "none"],
+)
+def test_parts_fit_the_calls_the_other_agents_leave(samples: int, most_parts: int) -> None:
+    """Every agent at ``samples``: the Bug Hunter splits only into calls that are spare."""
+    config = ConsensusConfig(samples=samples, block="all", report="majority", agents={})
+    prompts = [(agent, ["whole"]) for agent in ALL_AGENTS]
+    diff = "".join(_new_file(f"m{n}.py", 300) for n in range(100))
+    split = _split_prompts(prompts, config, diff=diff, styleguide=None, file_listing=None)
+    parts = {agent.slug: len(texts) for agent, texts in split}
+    assert parts["bugs"] <= most_parts
+    assert (parts["bugs"] > 1) == (most_parts > 1)
+    assert all(count == 1 for slug, count in parts.items() if slug != "bugs")
+    if parts["bugs"] > 1:
+        assert samples * sum(parts.values()) <= MAX_TOTAL_CALLS - RETRY_RESERVE
+    else:
+        assert dict(split)[BUG_HUNTER] == ["whole"]
