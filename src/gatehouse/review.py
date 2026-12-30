@@ -17,6 +17,7 @@ import httpx
 
 from gatehouse import enmaas, vertex
 from gatehouse.agents import (
+    BUG_HUNTER,
     CONSTITUTION,
     FINDING_FIELDS,
     Agent,
@@ -24,6 +25,7 @@ from gatehouse.agents import (
     build_user_prompt,
     get_agents,
 )
+from gatehouse.chunks import part_note, split_diff
 from gatehouse.config import (
     CONFIG_FILE,
     MAX_TOTAL_CALLS,
@@ -101,6 +103,17 @@ CONFIDENCE_THRESHOLD = 80
 # there is one, before the sample fails, while the review is still under
 # MAX_TOTAL_CALLS (see RetryBudget).
 PARSE_ATTEMPTS = 2
+# Added to the prompt when the first reply was not the JSON asked for.
+JSON_REMINDER = (
+    "## Reply format\n\nAn earlier reply to this request was not valid JSON and was "
+    "discarded. Reply with ONLY the JSON array described in your instructions, with no "
+    "prose before or after it. If there are no findings, reply with exactly: []"
+)
+# Agents that read a large diff in parts. The rest need the whole change in
+# view, and splitting it for all of them would not fit under MAX_TOTAL_CALLS.
+CHUNKED_AGENTS = frozenset({BUG_HUNTER.slug})
+# Calls that splitting leaves free for asking again.
+RETRY_RESERVE = 5
 FALLBACK_MODEL_ENV = "GATEHOUSE_FALLBACK_MODEL"
 # The failure class of a 200 that carried no review: empty, or a refusal.
 NO_REVIEW = "no review in the reply"
@@ -1122,7 +1135,8 @@ async def run_agent(
     only when the agent did not finish. A reply that is no review (null,
     empty, prose, a refusal) is never taken as clean: its head and stop reason
     are logged, and the fallback model is asked once, or the same model where
-    there is none, if retry_budget has a call to spare. Logs the serving model
+    there is none, if retry_budget has a call to spare. When the reply was not
+    JSON, the second request says so (JSON_REMINDER). Logs the serving model
     and token usage of every reply, even one whose findings do not parse: the
     tokens were spent either way.
     """
@@ -1167,7 +1181,26 @@ async def run_agent(
                 print(f"Error: {agent.name} {outcome}: {exc!r}{detail}", file=sys.stderr)
                 if not retrying:
                     break
+                if not isinstance(exc, httpx.HTTPError):
+                    user_prompt = f"{user_prompt}\n\n{JSON_REMINDER}"
     return AgentRun(agent, findings, replies, reason)
+
+
+def _merge_parts(runs: list[AgentRun]) -> AgentRun:
+    """One sample from the runs over each part of the diff.
+
+    The sample finished only if every part did: a part nobody read is not clean.
+    """
+    findings: list[dict[str, Any]] = []
+    for run in runs:
+        findings.extend(run.findings or [])
+    unfinished = [run for run in runs if run.findings is None]
+    return AgentRun(
+        runs[0].agent,
+        None if unfinished else findings,
+        [reply for run in runs for reply in run.replies],
+        unfinished[0].reason if unfinished else None,
+    )
 
 
 def _usage_record(slug: str, reply: Completion) -> dict[str, Any]:
@@ -1347,7 +1380,7 @@ async def _review_scope(pr_diff: str, spec: Any, *, incremental: bool) -> tuple[
 
 
 async def _run_agents(
-    prompts: list[tuple[Agent, str]],
+    prompts: list[tuple[Agent, list[str]]],
     *,
     model: str,
     api_key: str,
@@ -1358,25 +1391,37 @@ async def _run_agents(
     """Run every agent's samples concurrently, at most ``concurrency`` at once.
 
     One agent with n samples is n independent calls on the same prompt: the
-    model's own variation between them is what the tally measures.
+    model's own variation between them is what the tally measures. An agent
+    with several prompts reads the diff in parts, and a sample is one call for
+    each of them.
     """
-    planned = sum(config.samples_for(agent.slug) for agent, _ in prompts)
+    planned = sum(config.samples_for(agent.slug) * len(parts) for agent, parts in prompts)
     retry_budget = RetryBudget(planned)
     async with httpx.AsyncClient() as client:
         semaphore = asyncio.Semaphore(concurrency)
+
+        async def sample(agent: Agent, parts: list[str]) -> AgentRun:
+            runs = await asyncio.gather(
+                *(
+                    run_agent(
+                        client,
+                        agent,
+                        user_prompt=prompt,
+                        model=model,
+                        api_key=api_key,
+                        verbose=verbose,
+                        semaphore=semaphore,
+                        retry_budget=retry_budget,
+                    )
+                    for prompt in parts
+                )
+            )
+            return _merge_parts(runs)
+
         return await asyncio.gather(
             *(
-                run_agent(
-                    client,
-                    agent,
-                    user_prompt=prompt,
-                    model=model,
-                    api_key=api_key,
-                    verbose=verbose,
-                    semaphore=semaphore,
-                    retry_budget=retry_budget,
-                )
-                for agent, prompt in prompts
+                sample(agent, parts)
+                for agent, parts in prompts
                 for _ in range(config.samples_for(agent.slug))
             )
         )
@@ -1527,22 +1572,66 @@ def _agent_prompts(
     styleguide: str | None,
     file_listing: str | None,
     owner: str | None = None,
-) -> list[tuple[Agent, str]]:
+) -> list[tuple[Agent, list[str]]]:
     """Pair each agent with its prompt; Constitution is skipped without a constitution."""
-    prompts: list[tuple[Agent, str]] = []
+    prompts: list[tuple[Agent, list[str]]] = []
     for agent in agents:
         if agent.slug != CONSTITUTION.slug:
-            prompts.append((agent, user_prompt))
+            prompts.append((agent, [user_prompt]))
         elif constitution:
             prompts.append(
                 (
                     agent,
-                    build_constitution_prompt(diff, constitution, styleguide, file_listing, owner),
+                    [
+                        build_constitution_prompt(
+                            diff, constitution, styleguide, file_listing, owner
+                        )
+                    ],
                 )
             )
         else:
             print("Skipping Constitution agent: no constitution file found.")
     return prompts
+
+
+def _split_prompts(
+    prompts: list[tuple[Agent, list[str]]],
+    config: ConsensusConfig,
+    *,
+    diff: str,
+    styleguide: str | None,
+    file_listing: str | None,
+    owner: str | None = None,
+) -> list[tuple[Agent, list[str]]]:
+    """Give each of CHUNKED_AGENTS one prompt per part of a large diff.
+
+    As many parts as the calls the review has left allow, keeping
+    RETRY_RESERVE back; with none left, the agent reads the diff whole.
+    """
+    spare = MAX_TOTAL_CALLS - RETRY_RESERVE
+    spare -= config.total_calls([agent.slug for agent, _ in prompts])
+    split: list[tuple[Agent, list[str]]] = []
+    for agent, whole in prompts:
+        samples = config.samples_for(agent.slug)
+        parts = [diff]
+        if agent.slug in CHUNKED_AGENTS:
+            parts = split_diff(diff, 1 + max(0, spare) // samples)
+        if len(parts) == 1:
+            split.append((agent, whole))
+            continue
+        spare -= samples * (len(parts) - 1)
+        print(f"{agent.name} reads this large diff in {len(parts)} parts.", file=sys.stderr)
+        split.append(
+            (
+                agent,
+                [
+                    f"{part_note(parts, index)}\n\n"
+                    f"{build_user_prompt(part, styleguide, file_listing, owner)}"
+                    for index, part in enumerate(parts)
+                ],
+            )
+        )
+    return split
 
 
 async def run_review(
@@ -1631,6 +1720,14 @@ async def run_review(
         agents,
         user_prompt,
         constitution=constitution,
+        diff=diff,
+        styleguide=styleguide,
+        file_listing=file_listing,
+        owner=owner,
+    )
+    prompts = _split_prompts(
+        prompts,
+        config,
         diff=diff,
         styleguide=styleguide,
         file_listing=file_listing,

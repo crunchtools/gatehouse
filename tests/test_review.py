@@ -1202,6 +1202,10 @@ async def test_run_agent_retries_unparseable_reply_once() -> None:
     assert run.reason is None
     assert len(run.replies) == 2
     assert model.await_count == 2
+    first, second = (call.args[2] for call in model.await_args_list)
+    assert "not valid JSON" not in first
+    assert second.startswith(first)
+    assert second.endswith("reply with exactly: []")
 
 
 @pytest.mark.asyncio
@@ -1294,7 +1298,7 @@ async def test_run_agents_never_exceed_call_cap_with_retries() -> None:
     from gatehouse.config import MAX_TOTAL_CALLS, ConsensusConfig
 
     config = ConsensusConfig(samples=5, block="all", report="majority", agents={})
-    prompts = [(TEST_COVERAGE, "u")] * 7  # 35 planned calls, 5 to spare
+    prompts = [(TEST_COVERAGE, ["u"])] * 7  # 35 planned calls, 5 to spare
     model = AsyncMock(return_value=Completion("No issues."))
     with patch("gatehouse.review.call_model", model):
         runs = await review._run_agents(
@@ -2130,7 +2134,7 @@ def test_agent_prompts_carry_owner_to_every_agent() -> None:
         owner="crunchtools",
     )
     assert [agent for agent, _ in prompts] == [BUG_HUNTER, CONSTITUTION]
-    assert all(prompt.startswith("## Repository") for _, prompt in prompts)
+    assert all(prompt.startswith("## Repository") for _, (prompt,) in prompts)
 
 
 @pytest.mark.asyncio

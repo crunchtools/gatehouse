@@ -17,7 +17,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-_HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 # A header line oversize.elide_deletions puts where a deleted file's hunks were.
 OMITTED_PREFIX = "gatehouse: omitted "
 # Said of every deleted file, its lines sent or elided: a removed protection is a finding.
@@ -91,7 +91,7 @@ def _consume_hunk_line(hunk: Hunk, line: str) -> tuple[int, int]:
 
 def _start_hunk(line: str) -> tuple[Hunk, int, int]:
     """Parse a @@ header; return the hunk and its old/new line counts."""
-    match = _HUNK_RE.match(line)
+    match = HUNK_RE.match(line)
     if match is None:
         raise ValueError(f"Malformed hunk header: {line!r}")
     hunk = Hunk(old_start=int(match.group(1)), new_start=int(match.group(3)))
