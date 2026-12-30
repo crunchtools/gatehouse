@@ -177,7 +177,7 @@ EnMaaS speaks the OpenAI chat-completions API, so the reply is parsed as OpenRou
 
 The model is a runtime setting for every provider: `--model` wins, then `GATEHOUSE_MODEL` (environment or env file), then the provider's default. So switching models — including EnMaaS's whole catalogue — needs no new release.
 
-A reply that is no review — `null`, empty, prose, or a refusal — is never taken as a clean one. Gatehouse logs why the model stopped and the first 200 characters of what it said, then asks the fallback model once (logged as `fallback=yes`) before calling the review incomplete. `GATEHOUSE_FALLBACK_MODEL` (environment or env file) names that model; the defaults are `google/gemini-3.5-flash-lite` on OpenRouter and `claude-opus-4-8` on Vertex. Where there is none, the same model is asked again. These extra calls count toward the 40-call limit.
+A reply that is no review — `null`, empty, prose, or a refusal — is never taken as a clean one. Gatehouse logs why the model stopped and the first 200 characters of what it said, then asks the fallback model once (logged as `fallback=yes`), telling it to reply with only JSON when the first reply was not, before calling the review incomplete. `GATEHOUSE_FALLBACK_MODEL` (environment or env file) names that model; the defaults are `google/gemini-3.5-flash-lite` on OpenRouter and `claude-opus-4-8` on Vertex. Where there is none, the same model is asked again. These extra calls count toward the 40-call limit.
 
 `GATEHOUSE_MAX_CONCURRENCY` caps how many model calls run at once (default 24). Lower it for a gateway that rejects too many concurrent requests — EnMaaS, for one, can 503 above a handful; a non-positive value is a usage error and exits 2.
 
@@ -225,7 +225,11 @@ In CI the file is read from the base branch, like the styleguide and constitutio
 
 ### Oversize diffs
 
-Before any model is called, a deleted file whose diff is over 64 KiB is cut down to its header and a note of how many lines it removed, since none of them reach the new tree; a smaller deletion is still sent whole, so a removed protection stays visible. If the diff is still over 1 MiB (`GATEHOUSE_MAX_DIFF_BYTES` to change it), gatehouse names the largest files, calls nothing and exits 2; under `--comment` it posts that as a review marked failed, so the `gate` triage holds the PR. Every agent sample would carry the whole diff, so a diff no model can take is refused rather than paid for and rejected upstream.
+Before any model is called, a deleted file whose diff is over 64 KiB is cut down to its header and a note of how many lines it removed, since none of them reach the new tree; a smaller deletion is still sent whole, so a removed protection stays visible. If the diff is still over 1 MiB (`GATEHOUSE_MAX_DIFF_BYTES` to change it), gatehouse names the largest files, calls nothing and exits 2; under `--comment` it posts that as a review marked failed, so the `gate` triage holds the PR. Most agent samples carry the whole diff, so a diff no model can take is refused rather than paid for and rejected upstream.
+
+### Large diffs
+
+The Bug Hunter reads a diff over 128 KiB in parts, because a model handed all of it at once tends to answer in prose instead of findings. The diff is cut between files, then between hunks, then inside a hunk that is too big on its own; each part keeps its real line numbers and names the files in the other parts. A sample is one call per part and counts only if every part came back. The parts get larger rather than more numerous when they would not fit under the 40-call limit: six at most with the default samples. The other agents still read the whole diff.
 
 ### Model
 

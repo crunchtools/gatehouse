@@ -33,6 +33,7 @@ gatehouse --samples 1               # single-sample review (pre-0.21.0 behaviour
 - `src/gatehouse/review.py` -- orchestration and exit code logic
 - `src/gatehouse/ignore.py` -- `.gatehouse-ignore` (gitignore syntax) filtering of diff and file listing
 - `src/gatehouse/oversize.py` -- elides large deleted files and refuses a diff over `GATEHOUSE_MAX_DIFF_BYTES` before any call
+- `src/gatehouse/chunks.py` -- splits a large diff into parts for the Bug Hunter, within the call limit
 - `src/gatehouse/output.py` -- terminal output with ANSI colors
 
 ## Agents
