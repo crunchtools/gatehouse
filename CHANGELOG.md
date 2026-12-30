@@ -5,6 +5,12 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.37.3] - 2026-12-30
+
+### Fixed
+
+- A very large change no longer fails its review because the Bug Hunter answered in prose. The Bug Hunter now reads a diff over 128 KiB in parts, within the same 40-call limit, and any reviewer whose reply is not valid JSON is told so when it is asked again.
+
 ## [0.37.1] - 2026-12-29
 
 ### Fixed
