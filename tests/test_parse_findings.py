@@ -131,6 +131,7 @@ def test_repair_that_closes_the_array_early_is_unfinished() -> None:
 
 LEAD = "Based on my review of the diff, there is one plausible concern:\n\n"
 SECOND = {**HIT, "description": "y"}
+UNSURE = {**HIT, "confidence": 50}
 UNFINISHED = r"^(No findings in|reply (goes on|quotes JSON|has a json block)|Unterminated string)"
 
 
@@ -172,8 +173,8 @@ def test_raw_quotes_after_prose_are_repaired() -> None:
     assert _parse_findings(reply) == [{**HIT, "description": 'a "b" c'}]
 
 
-@pytest.mark.parametrize("empty", ["[]", "```json\n[]\n```", "```json\n[]"])
-def test_an_empty_array_closing_the_prose_is_clean(empty: str) -> None:
+@pytest.mark.parametrize("empty", ["[]", "```json\n[]\n```", "```json\n[]", _block([UNSURE])])
+def test_nothing_to_report_closing_the_prose_is_clean(empty: str) -> None:
     assert _parse_findings(f"The guard holds, so there is nothing to report.\n\n{empty}\n") == []
 
 
@@ -185,6 +186,8 @@ def test_an_empty_array_closing_the_prose_is_clean(empty: str) -> None:
         "The fixture is now:\n```json\n[]\n```\nso the loop never runs.",
         "The fixture is now:\n```json\n" + '[{"name": "a", "confidence": 5}]\n```',
         "The fixture is now:\n" + '[{"severity": "high"}]',
+        f"The fixture is now:\n{_block([UNSURE])}\nso the loop never runs.",
+        f"The fixture is now:\n{json.dumps([UNSURE])}\nso the loop never runs.",
         LEAD + '```json\n[{"severity": "high", "confid',
         LEAD + _block([HIT]) + '\nAnd:\n```json\n[{"severity": "high", "confid',
         LEAD + "```json\n" + json.dumps([HIT]) + '\n[{"severity": \n```',
@@ -195,6 +198,8 @@ def test_an_empty_array_closing_the_prose_is_clean(empty: str) -> None:
         "quoted block",
         "other JSON",
         "no confidence",
+        "quoted finding in a block",
+        "quoted finding",
         "cut off",
         "second block cut off",
         "damaged block",

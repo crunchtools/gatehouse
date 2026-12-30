@@ -429,6 +429,11 @@ def _parse_findings(response_text: str) -> list[dict[str, Any]]:
         if response_text.lstrip().startswith(("[", "{")):
             raise
         findings = _findings_after_prose(response_text)
+    return _confident(findings)
+
+
+def _confident(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The findings sure enough to report."""
     return [f for f in findings if f.get("confidence", 0) >= CONFIDENCE_THRESHOLD]
 
 
@@ -450,19 +455,20 @@ def _findings_after_prose(text: str) -> list[dict[str, Any]]:
     With no such block, from the first array that starts a line. Prose can also
     quote JSON out of the diff, and reading that as the answer would pass an
     unfinished review as clean. So every block must be whole, every object must
-    look like a finding, and an empty answer must be the last thing said.
+    look like a finding, and an answer with nothing to report, which a quoted
+    finding of low confidence also gives, must be the last thing said.
     Raises ValueError or TypeError otherwise, and the model is asked again.
     """
     findings: list[dict[str, Any]] = []
-    after = ""
     blocks = list(_JSON_BLOCK.finditer(text))
     for block in blocks:
         values, rest = _json_values(block.group(1))
         if rest:
             raise ValueError("reply has a json block that is not all JSON")
         findings.extend(_as_findings(values))
-        after = text[block.end() :].strip()
-    if not blocks:
+    if blocks:
+        after = text[blocks[-1].end() :].strip()
+    else:
         bare = _BARE_FINDINGS.search(text)
         if bare is None:
             raise json.JSONDecodeError("No findings in the prose", text, 0)
@@ -471,8 +477,8 @@ def _findings_after_prose(text: str) -> list[dict[str, Any]]:
     for finding in findings:
         if not _JUDGED_FIELDS <= finding.keys() <= FINDING_FIELDS:
             raise ValueError(f"reply quotes JSON that is not a finding: {sorted(finding)}")
-    if not findings and after:
-        raise ValueError("reply goes on after an empty array")
+    if after and not _confident(findings):
+        raise ValueError("reply goes on after JSON with nothing to report")
     return findings
 
 
