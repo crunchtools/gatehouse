@@ -5,6 +5,12 @@ All notable changes to this project are documented here, following
 
 ## [Unreleased]
 
+## [0.37.4] - 2026-12-30
+
+### Fixed
+
+- A review of a large change no longer fails because the model wrote a sentence before its JSON, or ran out of output. Findings are read from after the prose, and Claude on Vertex may now write 64,000 tokens per reply instead of 16,000. Prose that only quotes JSON from the change is still asked for again, never taken as a clean review.
+
 ## [0.37.3] - 2026-12-30
 
 ### Fixed
