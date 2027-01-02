@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 from gatehouse import enmaas, vertex
-from gatehouse.agents import get_agents, render_criteria
+from gatehouse.agents import AGENT_BY_SLUG, get_agents, render_criteria
 from gatehouse.llm import DEFAULT_MODEL, llm_url
 from gatehouse.review import REQUIRED_LOW_AGENTS, fallback_model, run_review
 
@@ -119,7 +119,7 @@ def main() -> None:
         "--agents",
         type=str,
         default=None,
-        help="Comma-separated agent slugs: bugs,security,performance,consistency,general",
+        help=f"Comma-separated agent slugs (default: all): {', '.join(AGENT_BY_SLUG)}",
     )
     parser.add_argument(
         "--model",
@@ -208,12 +208,16 @@ def main() -> None:
     args = parser.parse_args()
     agent_slugs: list[str] | None = args.agents.split(",") if args.agents else None
 
+    # Checked before credentials or the diff are read, so a misspelled name is
+    # reported even when there is nothing to review.
+    try:
+        agents = get_agents(agent_slugs)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(2)
+
     if args.print_criteria:
-        try:
-            print(render_criteria(get_agents(agent_slugs)))
-        except ValueError as exc:
-            print(f"Error: {exc}", file=sys.stderr)
-            sys.exit(2)
+        print(render_criteria(agents))
         return
 
     # Vertex is checked as far as a first token before any agent runs: a

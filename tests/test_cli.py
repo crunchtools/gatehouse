@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from gatehouse.agents import ALL_AGENTS
+from gatehouse.agents import AGENT_BY_SLUG, ALL_AGENTS
 from gatehouse.cli import main
 from gatehouse.review import REQUIRED_LOW_AGENTS
 
@@ -187,3 +187,32 @@ def test_print_criteria_refuses_an_unknown_agent(
         main()
     assert exit_info.value.code == 2
     assert "Unknown agent: 'nope'" in capsys.readouterr().err
+
+
+def test_help_lists_every_agent(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(sys, "argv", ["gatehouse", "--help"])
+    with pytest.raises(SystemExit) as exit_info:
+        main()
+    assert exit_info.value.code == 0
+    printed = " ".join(capsys.readouterr().out.split())
+    assert f"(default: all): {', '.join(AGENT_BY_SLUG)} --model" in printed
+
+
+def test_unknown_agent_is_refused_before_credentials_or_a_review(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.delenv("OPENROUTER_API_KEY_FILE", raising=False)
+    monkeypatch.setattr(sys, "argv", ["gatehouse", "--agents", "bugs,buggs"])
+    with (
+        patch("gatehouse.cli.run_review", new_callable=AsyncMock) as review,
+        pytest.raises(SystemExit) as exit_info,
+    ):
+        main()
+    assert exit_info.value.code == 2
+    review.assert_not_called()
+    assert capsys.readouterr().err == (
+        f"Error: Unknown agent: 'buggs'. Valid: {', '.join(AGENT_BY_SLUG)}\n"
+    )
