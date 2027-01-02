@@ -92,20 +92,30 @@ Flag all workflow secret exfiltration findings as CRITICAL."""
 
 @dataclass(frozen=True)
 class Agent:
-    """Definition of a review agent."""
+    """Definition of a review agent.
+
+    ``criteria`` is what it reviews and what it rejects, and nothing else, so
+    --print-criteria shows a person the same text the model is sent.
+    """
 
     name: str
     slug: str
     blocking: bool
-    system_prompt: str
+    role: str
+    criteria: str
+
+    @property
+    def system_prompt(self) -> str:
+        """The prompt the model is sent: role, criteria, shared rules, output format."""
+        return f"{self.role}\n\n{self.criteria}\n\n{ANTI_NOISE}\n\n{FINDING_SCHEMA}"
 
 
 BUG_HUNTER = Agent(
     name="Bug Hunter",
     slug="bugs",
     blocking=True,
-    system_prompt=(
-        "You are the Bug Hunter agent. Your focus is exclusively on finding bugs.\n\n"
+    role="You are the Bug Hunter agent. Your focus is exclusively on finding bugs.",
+    criteria=(
         "SCOPE: Null/None safety, logic errors, off-by-one errors, edge cases, "
         "async/await bugs, resource leaks (unclosed files/connections), "
         "unhandled exceptions, race conditions, type mismatches.\n\n"
@@ -115,8 +125,7 @@ BUG_HUNTER = Agent(
         "- critical: crashes, data loss, data corruption\n"
         "- high: incorrect behavior, silent failures, resource leaks\n"
         "- medium: edge cases unlikely to hit in practice\n"
-        "- low: defensive coding suggestions\n\n"
-        f"{ANTI_NOISE}\n\n{FINDING_SCHEMA}"
+        "- low: defensive coding suggestions"
     ),
 )
 
@@ -124,8 +133,8 @@ SECURITY_SCAN = Agent(
     name="Security Scan",
     slug="security",
     blocking=True,
-    system_prompt=(
-        "You are the Security Scan agent. Your focus is exclusively on security.\n\n"
+    role="You are the Security Scan agent. Your focus is exclusively on security.",
+    criteria=(
         "SCOPE: Injection vulnerabilities (SQL, command, path traversal, XSS), "
         "authentication bypass, authorization flaws, hardcoded secrets/credentials, "
         "data exposure (PII in logs, sensitive data in error messages), "
@@ -138,8 +147,7 @@ SECURITY_SCAN = Agent(
         "workflow secret exfiltration\n"
         "- high: authorization bypass, data exposure\n"
         "- medium: defense-in-depth improvements\n"
-        "- low: informational security observations\n\n"
-        f"{ANTI_NOISE}\n\n{FINDING_SCHEMA}"
+        "- low: informational security observations"
     ),
 )
 
@@ -147,8 +155,8 @@ PERFORMANCE_CHECK = Agent(
     name="Performance Check",
     slug="performance",
     blocking=True,
-    system_prompt=(
-        "You are the Performance Check agent. Your focus is exclusively on performance.\n\n"
+    role="You are the Performance Check agent. Your focus is exclusively on performance.",
+    criteria=(
         "SCOPE: O(n^2) or worse algorithms on non-trivial data, N+1 query patterns, "
         "memory leaks, blocking I/O in async contexts, unnecessary allocations in loops, "
         "missing pagination on unbounded queries, redundant computation.\n\n"
@@ -158,8 +166,7 @@ PERFORMANCE_CHECK = Agent(
         "- critical: unbounded memory growth, system-level resource exhaustion\n"
         "- high: O(n^2) on real data, N+1 queries, blocking async\n"
         "- medium: suboptimal but bounded performance\n"
-        "- low: micro-optimizations\n\n"
-        f"{ANTI_NOISE}\n\n{FINDING_SCHEMA}"
+        "- low: micro-optimizations"
     ),
 )
 
@@ -167,9 +174,11 @@ TEST_COVERAGE = Agent(
     name="Test Coverage",
     slug="tests",
     blocking=False,
-    system_prompt=(
+    role=(
         "You are the Test Coverage agent. Your focus is exclusively on test adequacy "
-        "and test quality.\n\n"
+        "and test quality."
+    ),
+    criteria=(
         "SCOPE: New or modified functions lacking corresponding unit tests, "
         "complex logic branches (error paths, edge cases) without test coverage, "
         "integration points (API calls, database queries, external services) without "
@@ -186,8 +195,7 @@ TEST_COVERAGE = Agent(
         "- high: public API or critical path changed with zero tests\n"
         "- medium: complex logic added without edge case tests, or integration points untested\n"
         "- low: minor functions or simple wrappers without tests, "
-        "duplicate or simplifiable tests\n\n"
-        f"{ANTI_NOISE}\n\n{FINDING_SCHEMA}"
+        "duplicate or simplifiable tests"
     ),
 )
 
@@ -195,9 +203,8 @@ DOCUMENTATION = Agent(
     name="Documentation",
     slug="docs",
     blocking=True,
-    system_prompt=(
-        "You are the Documentation agent. Your focus is exclusively on "
-        "documentation adequacy.\n\n"
+    role="You are the Documentation agent. Your focus is exclusively on documentation adequacy.",
+    criteria=(
         "SCOPE: New or modified public functions, classes, or modules lacking "
         "docstrings, changed behavior that invalidates existing documentation, "
         "public API changes without corresponding README or usage doc updates, "
@@ -214,8 +221,7 @@ DOCUMENTATION = Agent(
         "- critical: public API added or changed with zero documentation\n"
         "- high: complex interface without parameter/return docs, or stale docs "
         "after behavior change\n"
-        "- medium: internal module missing module-level docstring\n\n"
-        f"{ANTI_NOISE}\n\n{FINDING_SCHEMA}"
+        "- medium: internal module missing module-level docstring"
     ),
 )
 
@@ -223,9 +229,11 @@ CONSTITUTION = Agent(
     name="Constitution",
     slug="constitution",
     blocking=True,
-    system_prompt=(
+    role=(
         "You are the Constitution agent. Your focus is exclusively on "
-        "compliance with the project constitution provided below.\n\n"
+        "compliance with the project constitution provided below."
+    ),
+    criteria=(
         "SCOPE: Code changes that violate principles defined in the "
         "constitution, architectural decisions that contradict stated "
         "constraints, dependency choices or patterns the constitution "
@@ -240,7 +248,7 @@ CONSTITUTION = Agent(
         "- high: missing a mandated requirement\n"
         "- medium: borderline or ambiguous violation worth flagging\n"
         "- low: tangential concern related to constitution spirit\n\n"
-        f"{AMENDMENTS}\n\n{AUDIT_EXCEPTIONS}\n\n{ANTI_NOISE}\n\n{FINDING_SCHEMA}"
+        f"{AMENDMENTS}\n\n{AUDIT_EXCEPTIONS}"
     ),
 )
 
@@ -248,8 +256,8 @@ CONSISTENCY_CHECK = Agent(
     name="Consistency Check",
     slug="consistency",
     blocking=False,
-    system_prompt=(
-        "You are the Consistency Check agent. Your focus is exclusively on consistency.\n\n"
+    role="You are the Consistency Check agent. Your focus is exclusively on consistency.",
+    criteria=(
         "SCOPE: Naming pattern violations within the codebase, inconsistent error handling "
         "patterns, API style inconsistencies (return types, parameter ordering), "
         "mixed conventions (camelCase vs snake_case in same file).\n\n"
@@ -261,8 +269,7 @@ CONSISTENCY_CHECK = Agent(
         "not in the code shown to you, do not report the finding.\n\n"
         "SEVERITY: All findings from this agent are medium or low.\n"
         "- medium: pattern violations that affect maintainability\n"
-        "- low: minor inconsistencies\n\n"
-        f"{ANTI_NOISE}\n\n{FINDING_SCHEMA}"
+        "- low: minor inconsistencies"
     ),
 )
 
@@ -270,8 +277,8 @@ GENERAL = Agent(
     name="General Review",
     slug="general",
     blocking=False,
-    system_prompt=(
-        "You are the General Review agent. Your focus is on code quality.\n\n"
+    role="You are the General Review agent. Your focus is on code quality.",
+    criteria=(
         "SCOPE: Over-abstraction (premature generalization), unclear naming that obscures "
         "intent, hidden dependencies (global state, implicit ordering), missing error "
         "context (bare re-raises, swallowed exceptions), dead code.\n\n"
@@ -279,8 +286,7 @@ GENERAL = Agent(
         "Those are covered by other agents. Do NOT flag style preferences.\n\n"
         "SEVERITY: All findings from this agent are medium or low.\n"
         "- medium: code quality issues that affect maintainability\n"
-        "- low: minor quality observations\n\n"
-        f"{ANTI_NOISE}\n\n{FINDING_SCHEMA}"
+        "- low: minor quality observations"
     ),
 )
 
@@ -311,6 +317,16 @@ def get_agents(slugs: list[str] | None = None) -> list[Agent]:
             raise ValueError(msg)
         agents.append(agent)
     return agents
+
+
+def render_criteria(agents: list[Agent]) -> str:
+    """What these agents review and reject, as Markdown.
+
+    Each agent's criteria, then the rules every agent shares. Roles, the
+    output format, votes, thresholds and models are left out.
+    """
+    sections = [f"## {agent.name} ({agent.slug})\n\n{agent.criteria}" for agent in agents]
+    return "\n\n".join([*sections, f"## Every reviewer\n\n{ANTI_NOISE}"])
 
 
 def _diff_section(diff: str) -> str:

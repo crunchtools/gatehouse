@@ -16,12 +16,13 @@ gatehouse --agents bugs,security
 gatehouse --advisory
 gatehouse --usage-json usage.json   # per-agent model/tokens/cost
 gatehouse --samples 1               # single-sample review (pre-0.21.0 behaviour)
+gatehouse --print-criteria          # what each agent reviews and rejects; no key needed
 ```
 
 ## Architecture
 
 - `src/gatehouse/cli.py` -- argparse entry point
-- `src/gatehouse/agents.py` -- 8 agent prompt definitions
+- `src/gatehouse/agents.py` -- 8 agent prompt definitions; each agent's `criteria` is what `--print-criteria` shows
 - `src/gatehouse/config.py` -- `gatehouse.toml` over the packaged `defaults.toml`; sample counts and vote thresholds
 - `src/gatehouse/consensus.py` -- clustering across samples by evidence containment, and the vote tally
 - `src/gatehouse/ledger.py` -- `gatehouse-findings.toml`: judged findings, containment matching, staleness, pasteable entries

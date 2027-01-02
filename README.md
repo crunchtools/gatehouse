@@ -34,6 +34,9 @@ gatehouse --usage-json usage.json
 
 # Review the diff once per agent instead of three times (pre-0.21.0 behaviour)
 gatehouse --samples 1
+
+# Print what each agent reviews and rejects, without reviewing anything
+gatehouse --print-criteria
 ```
 
 Each agent logs one line to stderr with the model that served it, its token counts and cost, and whether a fallback model answered; a total line follows. `--usage-json` writes the same data as `{"agents": [...], "total": {...}}`: each agent record has `agent`, `model`, `prompt`, `completion`, `reasoning`, `cost` (USD) and `fallback`; the total has `calls`, the summed tokens and cost, and the `fallback` count.
@@ -52,6 +55,8 @@ Each agent logs one line to stderr with the model that served it, its token coun
 | General Review | Over-abstraction, unclear naming, hidden dependencies | Advisory only |
 
 All 8 agents run concurrently, each over several samples (see Consensus). Findings below 80% confidence are filtered out of every sample, and so are findings whose quoted evidence is not in the diff. At most 5 LOW findings from advisory agents (all but Bug Hunter and Security Scan) are reported, the most confident first.
+
+`gatehouse --print-criteria` prints, for every agent, what it reviews, what it leaves to others and what it rejects at each severity, then the rules all agents share, so an author or a coding agent can read them before committing. It is the same text the model is sent, as Markdown on stdout, and needs no API key, network or repository. `--agents bugs,docs` limits it to those agents.
 
 ## Consensus
 

@@ -7,13 +7,16 @@ import pytest
 from gatehouse.agents import (
     AGENT_BY_SLUG,
     ALL_AGENTS,
+    ANTI_NOISE,
     CONSISTENCY_CHECK,
     DOCUMENTATION,
+    FINDING_SCHEMA,
     TEST_COVERAGE,
     build_constitution_prompt,
     build_user_prompt,
     first_party_section,
     get_agents,
+    render_criteria,
 )
 
 
@@ -271,3 +274,20 @@ def test_first_party_rule_keeps_third_party_and_owner_changes_in_scope() -> None
 
 def test_tests_agent_skips_ci_configuration() -> None:
     assert "Do NOT ask for tests of CI configuration" in TEST_COVERAGE.system_prompt
+
+
+def test_printed_criteria_are_the_text_the_model_is_sent() -> None:
+    """Nothing between the role and the output format may be missing from the printout."""
+    printed = render_criteria(list(ALL_AGENTS))
+    for agent in ALL_AGENTS:
+        sent = agent.system_prompt.removeprefix(agent.role).removesuffix(FINDING_SCHEMA).strip()
+        criteria = sent.removesuffix(ANTI_NOISE).strip()
+        assert sent.endswith(ANTI_NOISE)
+        assert f"## {agent.name} ({agent.slug})\n\n{criteria}\n\n## " in printed
+    assert printed.count(ANTI_NOISE) == 1
+
+
+def test_every_agent_states_what_it_reviews_and_rejects() -> None:
+    for agent in ALL_AGENTS:
+        assert agent.criteria.startswith("SCOPE: ")
+        assert "\nSEVERITY" in agent.criteria
