@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 from gatehouse import enmaas, vertex
+from gatehouse.agents import get_agents, render_criteria
 from gatehouse.llm import DEFAULT_MODEL, llm_url
 from gatehouse.review import REQUIRED_LOW_AGENTS, fallback_model, run_review
 
@@ -193,12 +194,27 @@ def main() -> None:
         "votes, thresholds and whether it blocked",
     )
     parser.add_argument(
+        "--print-criteria",
+        action="store_true",
+        help="Print what each agent reviews and rejects, then exit: no review, API key "
+        "or network. --agents limits it; other options are ignored",
+    )
+    parser.add_argument(
         "-v",
         "--verbose",
         action="store_true",
         help="Show raw API responses on stderr",
     )
     args = parser.parse_args()
+    agent_slugs: list[str] | None = args.agents.split(",") if args.agents else None
+
+    if args.print_criteria:
+        try:
+            print(render_criteria(get_agents(agent_slugs)))
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            sys.exit(2)
+        return
 
     # Vertex is checked as far as a first token before any agent runs: a
     # review that cannot authenticate is a gate that could not run.
@@ -217,8 +233,6 @@ def main() -> None:
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(2)
-
-    agent_slugs: list[str] | None = args.agents.split(",") if args.agents else None
 
     stdin_diff: str | None = None
     if args.stdin:

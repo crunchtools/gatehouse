@@ -851,7 +851,8 @@ LEDGER_AGENT = Agent(
     name="Ledger",
     slug="ledger",
     blocking=False,
-    system_prompt="",
+    role="",
+    criteria="",
 )
 
 

@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from gatehouse.agents import ALL_AGENTS
 from gatehouse.cli import main
 from gatehouse.review import REQUIRED_LOW_AGENTS
 
@@ -136,3 +137,53 @@ def test_gatehouse_model_wins_over_the_vertex_default(monkeypatch: pytest.Monkey
     _on_vertex(monkeypatch)
     monkeypatch.setenv("GATEHOUSE_MODEL", "claude-opus-5-5")
     assert _model_passed(monkeypatch) == "claude-opus-5-5"
+
+
+@pytest.mark.parametrize("provider", ["", "vertex", "enmaas"])
+def test_print_criteria_needs_no_key_or_network(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], provider: str
+) -> None:
+    """On every provider it prints and returns before credentials, git or a model."""
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.delenv("OPENROUTER_API_KEY_FILE", raising=False)
+    monkeypatch.setenv("GATEHOUSE_PROVIDER", provider)
+    monkeypatch.setattr("socket.socket", MagicMock(side_effect=AssertionError("network used")))
+    monkeypatch.setattr("subprocess.run", MagicMock(side_effect=AssertionError("command run")))
+    monkeypatch.setattr(sys, "argv", ["gatehouse", "--print-criteria"])
+    with patch("gatehouse.cli.run_review", new_callable=AsyncMock) as review:
+        main()
+    review.assert_not_called()
+    printed = capsys.readouterr().out
+    for agent in ALL_AGENTS:
+        assert agent.criteria in printed
+
+
+def test_print_criteria_leaves_out_how_findings_are_counted(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(sys, "argv", ["gatehouse", "--print-criteria"])
+    main()
+    printed = capsys.readouterr().out.lower()
+    for word in ("vote", "sample", "threshold", "confidence", "json", "gpt", "claude-", "gemini"):
+        assert word not in printed
+    assert "you are the" not in printed
+
+
+def test_print_criteria_honours_agents(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(sys, "argv", ["gatehouse", "--print-criteria", "--agents", "docs"])
+    main()
+    printed = capsys.readouterr().out
+    assert "## Documentation (docs)" in printed
+    assert "## Bug Hunter" not in printed
+
+
+def test_print_criteria_refuses_an_unknown_agent(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(sys, "argv", ["gatehouse", "--print-criteria", "--agents", "nope"])
+    with pytest.raises(SystemExit) as exit_info:
+        main()
+    assert exit_info.value.code == 2
+    assert "Unknown agent: 'nope'" in capsys.readouterr().err
